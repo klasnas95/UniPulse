@@ -136,11 +136,28 @@ export const TelegramMiniApp: React.FC = () => {
     }
   };
 
+  const lastVerRef = useRef<string | null>(null);
+
   useEffect(() => {
     tg?.ready?.();
     tg?.expand?.();
     loadData();
-    const timer = window.setInterval(loadData, 6000);
+    const timer = window.setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const pv = await api.getPulseVersion();
+        if (lastVerRef.current === null) {
+          lastVerRef.current = pv.version;
+          return;
+        }
+        if (pv.version !== lastVerRef.current) {
+          lastVerRef.current = pv.version;
+          await loadData();
+        }
+      } catch {
+        // ignore
+      }
+    }, 6000);
     return () => window.clearInterval(timer);
   }, []);
 

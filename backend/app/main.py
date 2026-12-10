@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -36,6 +37,7 @@ app = FastAPI(
     version="1.0.0",
 )
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -72,6 +74,16 @@ def health() -> dict[str, Any]:
 def get_analysis() -> dict[str, Any]:
     res = state.ensure_demo_loaded(use_llm=False)
     return res.model_dump()
+
+
+@app.get("/api/pulse-version")
+def get_pulse_version() -> dict[str, Any]:
+    """Сверхлёгкий маркер (~80 байт) для live-обновления на телефоне без скачивания 400 КБ каждые 5 сек."""
+    res = state.ensure_demo_loaded(use_llm=False)
+    top_ts = res.incidents[0].updated_at if res.incidents else ""
+    top_id = res.incidents[0].incident_id if res.incidents else ""
+    version = f"{res.dataset_name}:{res.summary.total_appeals}:{res.summary.total_incidents}:{top_id}:{top_ts}"
+    return {"version": version, "total_appeals": res.summary.total_appeals}
 
 
 @app.post("/api/analyze/preset/{preset}")

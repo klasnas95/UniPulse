@@ -27,6 +27,9 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getAnalysis: () => jsonRequest<AnalysisResult>('/api/analysis'),
 
+  getPulseVersion: () =>
+    jsonRequest<{ version: string; total_appeals: number }>('/api/pulse-version'),
+
   analyzePreset: (preset: 'demo' | 'holdout' | 'holdout_cp1251', useLlm: boolean) =>
     jsonRequest<AnalysisResult>(`/api/analyze/preset/${preset}?use_llm=${useLlm}`, {
       method: 'POST',

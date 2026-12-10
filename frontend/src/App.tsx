@@ -67,6 +67,7 @@ export function App() {
   const [showSingletons, setShowSingletons] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const lastTotalRef = useRef<number | null>(null);
+  const lastVersionRef = useRef<string | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -114,11 +115,22 @@ export function App() {
 
   useEffect(() => {
     refreshAnalysis(false);
-    const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refreshAnalysis(true);
+    const id = window.setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const pv = await api.getPulseVersion();
+        if (lastVersionRef.current === null) {
+          lastVersionRef.current = pv.version;
+          return;
+        }
+        if (pv.version !== lastVersionRef.current) {
+          lastVersionRef.current = pv.version;
+          await refreshAnalysis(true);
+        }
+      } catch {
+        // ignore transient network hiccup
       }
-    }, 5000);
+    }, 6000);
     return () => window.clearInterval(id);
   }, []);
 
