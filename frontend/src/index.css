@@ -5,12 +5,14 @@
 @layer base {
   html {
     font-family: 'Golos Text', system-ui, -apple-system, sans-serif;
+    background-color: #F6F8F7;
+    color: #071A20;
     scroll-behavior: smooth;
-    caret-color: #0F8B7D;
+    caret-color: #0C8577;
   }
   h1, h2, h3, .font-display {
     font-family: 'Onest', 'Golos Text', system-ui, sans-serif;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.025em;
   }
 }
 
@@ -18,37 +20,42 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Тематический аккуратный скроллбар в цветах UniPulse */
+/* Тонкая архитектурная сетка точек для диаграммы связей */
+.dot-matrix {
+  background-image: radial-gradient(#CBD5D3 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
 * {
   scrollbar-width: thin;
-  scrollbar-color: #B6D7D0 transparent;
+  scrollbar-color: #CBD5D3 transparent;
 }
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background-color: #B6D7D0;
+  background-color: #CBD5D3;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #0F8B7D;
+  background-color: #0C8577;
 }
 
 @keyframes pulseRing {
   0% {
     transform: scale(0.95);
-    opacity: 0.75;
+    opacity: 0.7;
   }
-  70% {
-    transform: scale(1.9);
+  75% {
+    transform: scale(2.1);
     opacity: 0;
   }
   100% {
-    transform: scale(1.9);
+    transform: scale(2.1);
     opacity: 0;
   }
 }
@@ -56,11 +63,19 @@
 .pulse-ring {
   transform-box: fill-box;
   transform-origin: center;
-  animation: pulseRing 2.2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+  animation: pulseRing 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes liveBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+.live-blink {
+  animation: liveBlink 2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pulse-ring {
+  .pulse-ring, .live-blink {
     animation: none;
   }
 }

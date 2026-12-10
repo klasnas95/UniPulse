@@ -1,48 +1,28 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  CheckCircle2,
-  Cloud,
-  Cpu,
-  HardDrive,
-  Loader2,
-  PlugZap,
-  RefreshCw,
-  Save,
-  ShieldCheck,
-  XCircle,
-} from 'lucide-react';
+import { Check, Loader2, PlugZap, RefreshCw, Save, X } from 'lucide-react';
 import { api } from '../api';
 import type { LLMProvider, LLMSettingsPublic } from '../types';
 
-const PROVIDERS: {
-  id: LLMProvider;
-  title: string;
-  desc: string;
-  icon: React.ReactNode;
-}[] = [
+const PROVIDERS: { id: LLMProvider; title: string; desc: string }[] = [
   {
     id: 'cloud_api',
-    title: 'Облачный API (по умолчанию)',
-    desc: 'Любой OpenAI-совместимый API (ClaudeHub, OpenRouter, DeepSeek). URL, ключ и модель меняются прямо здесь.',
-    icon: <Cloud className="h-5 w-5" />,
+    title: 'Облачный API',
+    desc: 'Основной режим: любой OpenAI-совместимый API (ClaudeHub, OpenRouter, DeepSeek).',
   },
   {
     id: 'strata_local',
-    title: 'Локальная Strata (Qwen4 · ПК)',
-    desc: 'Запасной режим на вашей RTX 3080 Ti (~100 ток/с). Данные не покидают контур вуза (152-ФЗ).',
-    icon: <Cpu className="h-5 w-5" />,
+    title: 'Локальная Strata (ПК)',
+    desc: 'Запасной режим на локальной RTX 3080 Ti (152-ФЗ — данные не уходят наружу).',
   },
   {
     id: 'embedded_local',
-    title: 'Встроенная модель (профиль Full)',
-    desc: 'Компактная GGUF-модель внутри контейнера без внешних серверов.',
-    icon: <HardDrive className="h-5 w-5" />,
+    title: 'Встроенная модель (Full)',
+    desc: 'Локальный GGUF-файл внутри контейнера без внешних серверов.',
   },
   {
     id: 'extractive_fallback',
-    title: 'Автономный режим без LLM',
-    desc: 'Мгновенная фактологическая сборка карточек из кластеров — 0 галлюцинаций, работает даже без интернета.',
-    icon: <ShieldCheck className="h-5 w-5" />,
+    title: 'Автономный без LLM',
+    desc: 'Мгновенная фактологическая сборка карточек без сети и галлюцинаций.',
   },
 ];
 
@@ -73,7 +53,7 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
       setLoadErr(
         err instanceof Error
           ? err.message
-          : 'Сервер UniPulse не отвечает. Убедитесь, что запущен 1_ЗАПУСТИТЬ_САЙТ.bat.',
+          : 'Сервер UniPulse не отвечает. Запустите 1_ЗАПУСТИТЬ_САЙТ.bat.',
       );
     }
   }, []);
@@ -84,16 +64,16 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
 
   if (loadErr) {
     return (
-      <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center">
-        <div className="text-sm font-bold text-rose-900">Не удалось загрузить настройки ИИ</div>
+      <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-center">
+        <div className="text-sm font-semibold text-rose-950">Не удалось загрузить настройки ИИ</div>
         <p className="mt-1 text-xs text-rose-800">{loadErr}</p>
         <button
           type="button"
           onClick={loadSettings}
-          className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-petrol-900 px-4 py-2 text-xs font-semibold text-white"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-ink-900 px-4 py-2 text-xs font-semibold text-white"
         >
           <RefreshCw className="h-3.5 w-3.5" />
-          Повторить загрузку
+          Повторить
         </button>
       </div>
     );
@@ -101,9 +81,9 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
 
   if (!cfg) {
     return (
-      <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-10 text-sm text-slate-500">
-        <Loader2 className="h-4 w-4 animate-spin text-mint-600" />
-        Загрузка настроек ИИ...
+      <div className="flex items-center justify-center gap-2 rounded-xl border border-paper-200 bg-white p-10 text-sm text-ink-500">
+        <Loader2 className="h-4 w-4 animate-spin text-signal-500" />
+        Загрузка настроек...
       </div>
     );
   }
@@ -131,11 +111,11 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
       setCfg(updated);
       setCloudKeyInput('');
       setStrataKeyInput('');
-      onSaved(`Настройки сохранены · Режим: ${updated.provider}`);
+      onSaved(`Сохранено · Режим ИИ: ${updated.provider}`);
     } catch (err) {
       setTestResult({
         ok: false,
-        message: err instanceof Error ? err.message : 'Не удалось сохранить настройки',
+        message: err instanceof Error ? err.message : 'Ошибка сохранения',
       });
     } finally {
       setSaving(false);
@@ -147,7 +127,6 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
     setTesting(true);
     setTestResult(null);
     try {
-      // Сначала сохраняем текущие URL/модель, чтобы проверка шла по свежим полям
       const preSave: Partial<LLMSettingsPublic> = {
         provider: target,
         cloud_api_base_url: cfg.cloud_api_base_url,
@@ -176,15 +155,13 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
   };
 
   return (
-    <form onSubmit={handleSave} className="space-y-4">
-      <section className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+    <form onSubmit={handleSave} className="mx-auto max-w-5xl space-y-4">
+      <section className="rounded-xl border border-paper-200 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper-200 px-5 py-4">
           <div>
-            <h2 className="font-display text-base font-bold text-petrol-950">
-              Переключатель режима ИИ
-            </h2>
-            <p className="text-xs text-slate-500">
-              Профиль: <span className="font-mono font-semibold">{cfg.profile}</span> · Секретные ключи маскируются на сервере
+            <h2 className="font-display text-base font-bold text-ink-950">Режим работы ИИ</h2>
+            <p className="mt-0.5 font-mono text-[11px] text-ink-400">
+              профиль: {cfg.profile} · ключи хранятся на сервере и маскируются
             </p>
           </div>
 
@@ -192,40 +169,38 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
             type="button"
             disabled={testing}
             onClick={() => handleTest()}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-mint-100 px-3.5 py-1.5 text-xs font-semibold text-petrol-950 transition hover:bg-mint-200 disabled:opacity-50"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-paper-200 bg-paper-50 px-3 py-1.5 text-xs font-semibold text-ink-900 transition hover:border-ink-900 disabled:opacity-50"
           >
             {testing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-mint-600" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-signal-500" />
             ) : (
-              <PlugZap className="h-3.5 w-3.5 text-mint-600" />
+              <PlugZap className="h-3.5 w-3.5 text-signal-600" />
             )}
             Проверить соединение и модели
           </button>
         </div>
 
-        <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-          {PROVIDERS.map((p) => {
+        <div className="grid divide-y divide-paper-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+          {PROVIDERS.map((p, idx) => {
             const active = cfg.provider === p.id;
             return (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => setCfg({ ...cfg, provider: p.id })}
-                className={`rounded-xl border p-3.5 text-left transition ${
-                  active
-                    ? 'border-petrol-900 bg-petrol-900 text-white'
-                    : 'border-slate-200 bg-slate-50/70 text-petrol-950 hover:border-mint-500/50 hover:bg-mint-50'
+                className={`p-4 text-left transition ${idx >= 2 ? 'sm:border-t sm:border-paper-200' : ''} ${
+                  active ? 'bg-ink-900 text-white' : 'bg-white text-ink-900 hover:bg-paper-50'
                 }`}
               >
-                <div className="flex items-center gap-2">
-                  <span className={active ? 'text-mint-200' : 'text-mint-600'}>{p.icon}</span>
-                  <span className="text-sm font-bold">{p.title}</span>
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold">{p.title}</span>
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      active ? 'bg-teal-300' : 'bg-paper-200'
+                    }`}
+                  />
                 </div>
-                <p
-                  className={`mt-1.5 text-xs leading-relaxed ${
-                    active ? 'text-mint-100/85' : 'text-slate-600'
-                  }`}
-                >
+                <p className={`mt-1 text-xs leading-relaxed ${active ? 'text-white/70' : 'text-ink-500'}`}>
                   {p.desc}
                 </p>
               </button>
@@ -235,45 +210,42 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
 
         {testResult && (
           <div
-            className={`mt-3 flex items-start gap-2 rounded-xl p-3 text-xs ring-1 ${
+            className={`flex items-start gap-2 border-t px-5 py-3 text-xs ${
               testResult.ok
-                ? 'bg-emerald-50 text-emerald-950 ring-emerald-200'
-                : 'bg-rose-50 text-rose-950 ring-rose-200'
+                ? 'border-signal-500/20 bg-signal-50 text-ink-900'
+                : 'border-rose-200 bg-rose-50 text-rose-900'
             }`}
           >
             {testResult.ok ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-signal-600" />
             ) : (
-              <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-signal-alert" />
             )}
             <span>{testResult.message}</span>
           </div>
         )}
       </section>
 
-      {/* Параметры Облачного API и Локальной Strata */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
-          <h3 className="font-display text-sm font-bold text-petrol-950">
-            Облачный API (OpenAI-совместимый)
-          </h3>
+        <section className="space-y-3 rounded-xl border border-paper-200 bg-white p-5">
+          <h3 className="font-display text-sm font-bold text-ink-950">Облачный API</h3>
           <Field label="Base URL">
             <input
               type="text"
               value={cfg.cloud_api_base_url}
               onChange={(e) => setCfg({ ...cfg, cloud_api_base_url: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+              className="w-full rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
           </Field>
           <Field
-            label={`API-ключ (${cfg.cloud_api_key_set ? `установлен: ${cfg.cloud_api_key}` : 'не задан'})`}
+            label={`API-ключ (${cfg.cloud_api_key_set ? `задан: ${cfg.cloud_api_key}` : 'не задан'})`}
           >
             <input
               type="password"
               value={cloudKeyInput}
               onChange={(e) => setCloudKeyInput(e.target.value)}
-              placeholder="Вставьте новый ключ, если хотите заменить..."
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+              placeholder="Вставьте новый ключ, чтобы заменить..."
+              className="w-full rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
           </Field>
           <Field label="ID модели">
@@ -281,16 +253,13 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
               type="text"
               value={cfg.cloud_api_model}
               onChange={(e) => setCfg({ ...cfg, cloud_api_model: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+              className="w-full rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
           </Field>
 
-          {/* Быстрый выбор модели кликом */}
           <div>
-            <div className="text-[11px] font-medium text-slate-500">
-              {liveModels.length > 0
-                ? `Онлайн-модели с API (${liveModels.length}) — нажмите, чтобы выбрать:`
-                : 'Быстрый выбор популярных моделей ClaudeHub:'}
+            <div className="text-[11px] text-ink-400">
+              {liveModels.length > 0 ? `Доступно онлайн (${liveModels.length}):` : 'Быстрый выбор:'}
             </div>
             <div className="mt-1.5 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
               {(liveModels.length > 0 ? liveModels : QUICK_CLOUD_MODELS).map((m) => (
@@ -298,10 +267,10 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
                   key={m}
                   type="button"
                   onClick={() => setCfg({ ...cfg, cloud_api_model: m })}
-                  className={`rounded-lg px-2 py-1 font-mono text-[11px] transition ${
+                  className={`rounded-md border px-2 py-1 font-mono text-[11px] transition ${
                     cfg.cloud_api_model === m
-                      ? 'bg-petrol-900 font-semibold text-white'
-                      : 'bg-mint-50 text-petrol-900 hover:bg-mint-100'
+                      ? 'border-ink-900 bg-ink-900 text-white'
+                      : 'border-paper-200 bg-paper-50 text-ink-800 hover:border-ink-900'
                   }`}
                 >
                   {m}
@@ -311,27 +280,27 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
           </div>
         </section>
 
-        <section className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
-          <h3 className="font-display text-sm font-bold text-petrol-950">
+        <section className="space-y-3 rounded-xl border border-paper-200 bg-white p-5">
+          <h3 className="font-display text-sm font-bold text-ink-950">
             Локальная Strata на ПК (запасной №1)
           </h3>
-          <Field label="Base URL (если порт изменится после перезагрузки ПК — просто обновите здесь)">
+          <Field label="Base URL (обновите порт, если он сменится после перезагрузки ПК)">
             <input
               type="text"
               value={cfg.strata_api_base_url}
               onChange={(e) => setCfg({ ...cfg, strata_api_base_url: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+              className="w-full rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
           </Field>
           <Field
-            label={`Ключ Strata (${cfg.strata_api_key_set ? `установлен: ${cfg.strata_api_key}` : 'не задан'})`}
+            label={`Ключ Strata (${cfg.strata_api_key_set ? `задан: ${cfg.strata_api_key}` : 'не задан'})`}
           >
             <input
               type="password"
               value={strataKeyInput}
               onChange={(e) => setStrataKeyInput(e.target.value)}
-              placeholder="Вставьте новый ключ Strata при необходимости..."
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+              placeholder="Вставьте новый ключ при необходимости..."
+              className="w-full rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
           </Field>
           <Field label="ID локальной модели">
@@ -339,25 +308,23 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
               type="text"
               value={cfg.strata_api_model}
               onChange={(e) => setCfg({ ...cfg, strata_api_model: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
+              className="w-full rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
           </Field>
           <button
             type="button"
             disabled={testing}
             onClick={() => handleTest('strata_local')}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-petrol-900 hover:bg-mint-50"
+            className="rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-xs font-semibold text-ink-900 transition hover:border-ink-900"
           >
-            <Cpu className="h-3.5 w-3.5 text-mint-600" />
             Проверить локальную Strata
           </button>
         </section>
       </div>
 
-      {/* Параметры кластеризации и авто-резерва */}
-      <section className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
+      <section className="space-y-3 rounded-xl border border-paper-200 bg-white p-5">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label={`Порог объединения кластеров: ${cfg.cluster_threshold.toFixed(2)}`}>
+          <Field label={`Порог кластеризации: ${cfg.cluster_threshold.toFixed(2)}`}>
             <input
               type="range"
               min="0.25"
@@ -365,49 +332,45 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
               step="0.01"
               value={cfg.cluster_threshold}
               onChange={(e) => setCfg({ ...cfg, cluster_threshold: Number(e.target.value) })}
-              className="w-full accent-mint-600"
+              className="w-full accent-ink-900"
             />
-            <div className="flex justify-between text-[11px] text-slate-500">
-              <span>Строже (меньше склеек)</span>
-              <span>Мягче (крупнее группы)</span>
+            <div className="flex justify-between font-mono text-[10px] text-ink-400">
+              <span>0.25 строже</span>
+              <span>0.70 мягче</span>
             </div>
           </Field>
 
-          <Field label="Модель эмбеддингов (русский язык)">
+          <Field label="Модель эмбеддингов">
             <select
               value={cfg.embedding_model}
               onChange={(e) => setCfg({ ...cfg, embedding_model: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+              className="w-full rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs"
             >
               <option value="sergeyzh/rubert-mini-frida">
                 sergeyzh/rubert-mini-frida (быстрая, 129 МБ)
               </option>
-              <option value="deepvk/USER-bge-m3">
-                deepvk/USER-bge-m3 (максимальная точность, GPU)
-              </option>
+              <option value="deepvk/USER-bge-m3">deepvk/USER-bge-m3 (GPU, макс. точность)</option>
             </select>
           </Field>
         </div>
 
-        <label className="flex items-center gap-2.5 text-xs text-slate-700">
+        <label className="flex items-center gap-2.5 text-xs text-ink-700">
           <input
             type="checkbox"
             checked={cfg.auto_fallback}
             onChange={(e) => setCfg({ ...cfg, auto_fallback: e.target.checked })}
-            className="h-4 w-4 rounded accent-mint-600"
+            className="h-4 w-4 rounded accent-signal-500"
           />
-          <span>
-            Авто-резерв: при сбое облачного API пробовать Strata, затем автономный режим без LLM
-          </span>
+          <span>Авто-резерв: при сбое облачного API пробовать Strata, затем автономный режим</span>
         </label>
 
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-petrol-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-petrol-800 disabled:opacity-50"
+          className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-ink-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-ink-800 disabled:opacity-50"
         >
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          Сохранить настройки ИИ
+          Сохранить настройки
         </button>
       </section>
     </form>
@@ -416,7 +379,7 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
 
 const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
   <label className="block space-y-1">
-    <span className="block text-xs font-medium text-slate-600">{label}</span>
+    <span className="block text-xs text-ink-500">{label}</span>
     {children}
   </label>
 );

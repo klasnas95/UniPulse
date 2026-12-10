@@ -47,30 +47,29 @@ $apiProc = Start-Process -FilePath $Uvicorn `
 
 Start-Sleep -Seconds 3
 
-# 3. Запускаем Cloudflare Quick Tunnel для доступа с телефона из любой сети
+# 3. Поднимаем публичный HTTPS-туннель (localhost.run через встроенный SSH — работает с телефона из любой сети)
 $publicUrl = "http://localhost:$Port"
 $tunnelProc = $null
 
 if (-not $NoTunnel) {
-    $cf = Get-Command cloudflared -ErrorAction SilentlyContinue
-    if ($null -eq $cf) {
-        Write-Host "[INFO] cloudflared не установлен. Установите одной командой:" -ForegroundColor DarkYellow
-        Write-Host "       winget install Cloudflare.cloudflared" -ForegroundColor White
-        Write-Host "       Затем перезапустите start_demo.ps1 для получения публичной HTTPS-ссылки." -ForegroundColor DarkYellow
+    $ssh = Get-Command ssh -ErrorAction SilentlyContinue
+    if ($null -eq $ssh) {
+        Write-Host "[INFO] ssh не найден — сайт будет доступен локально." -ForegroundColor DarkYellow
     } else {
-        Write-Host "[2/3] Поднятие Cloudflare Tunnel (HTTPS-ссылка для телефона)..." -ForegroundColor Yellow
-        $cfLog = Join-Path $PSScriptRoot "cloudflared.log"
-        if (Test-Path $cfLog) { Remove-Item $cfLog -Force }
-        $tunnelProc = Start-Process -FilePath $cf.Source `
-            -ArgumentList "tunnel --url http://127.0.0.1:$Port --logfile `"$cfLog`"" `
+        Write-Host "[2/3] Поднятие публичного HTTPS-туннеля (localhost.run)..." -ForegroundColor Yellow
+        $tLog = Join-Path $PSScriptRoot "tunnel.log"
+        if (Test-Path $tLog) { Remove-Item $tLog -Force }
+        $tunnelProc = Start-Process -FilePath $ssh.Source `
+            -ArgumentList "-o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:127.0.0.1:$Port nokey@localhost.run" `
             -WorkingDirectory $PSScriptRoot `
+            -RedirectStandardOutput $tLog `
             -PassThru -WindowStyle Hidden
 
         for ($i = 0; $i -lt 25; $i++) {
             Start-Sleep -Seconds 1
-            if (Test-Path $cfLog) {
-                $content = Get-Content $cfLog -Raw -ErrorAction SilentlyContinue
-                if ($content -match "https://[a-zA-Z0-9\-]+\.trycloudflare\.com") {
+            if (Test-Path $tLog) {
+                $content = Get-Content $tLog -Raw -ErrorAction SilentlyContinue
+                if ($content -match "https://[a-zA-Z0-9\-]+\.(?:lhr\.life|app\.lhr\.life)") {
                     $publicUrl = $Matches[0]
                     break
                 }

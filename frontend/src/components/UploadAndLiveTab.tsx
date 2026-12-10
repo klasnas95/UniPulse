@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FileSpreadsheet, Loader2, MessageSquarePlus, Send, Sparkles, Upload } from 'lucide-react';
+import { FileSpreadsheet, Loader2, Send, Upload } from 'lucide-react';
 import { api } from '../api';
 import type { AnalysisResult } from '../types';
 
@@ -52,7 +52,7 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
       const res = await api.uploadCsv(appealsFile, deptFile, useLlm);
       onAnalysisReady(
         res,
-        `Обработан файл ${res.dataset_name}: ${res.summary.total_appeals} обращений → ${res.summary.total_incidents} групп проблем за ${res.summary.processing_seconds} с`,
+        `Обработан файл ${res.dataset_name}: ${res.summary.total_appeals} обращ. → ${res.summary.total_incidents} групп за ${res.summary.processing_seconds} с`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось обработать CSV');
@@ -88,7 +88,9 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
         appealId: out.appeal.id,
         department: out.appeal.department,
         piiCount: out.appeal.pii_count,
-        incidentTitle: out.matched_incident ? `[${out.matched_incident.incident_id}] ${out.matched_incident.title}` : null,
+        incidentTitle: out.matched_incident
+          ? `[${out.matched_incident.incident_id}] ${out.matched_incident.title}`
+          : null,
         incidentCount: out.matched_incident ? out.matched_incident.appeals_count : 1,
         maskedText: out.appeal.text_masked,
       });
@@ -103,30 +105,20 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      {/* Блок 1: Загрузка нового CSV (для проверки жюри) */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-mint-100 text-mint-600">
-            <Upload className="h-5 w-5" />
-          </span>
-          <div>
-            <h2 className="font-display text-base font-bold text-petrol-950">
-              Загрузить новый CSV-набор
-            </h2>
-            <p className="text-xs text-slate-500">
-              Автоопределение UTF-8 / Windows-1251, разделителей «,» / «;» и названий колонок
-            </p>
-          </div>
-        </div>
+      <section className="rounded-xl border border-paper-200 bg-white p-5">
+        <h2 className="font-display text-base font-bold text-ink-950">Загрузить новый CSV-набор</h2>
+        <p className="mt-0.5 text-xs text-ink-500">
+          Автоопределение UTF-8 / Windows-1251, разделителей «,» / «;» и названий колонок
+        </p>
 
         <form onSubmit={handleUpload} className="mt-4 space-y-3">
-          <label className="block cursor-pointer rounded-xl border-2 border-dashed border-mint-200 bg-mint-50/60 p-4 text-center transition hover:border-mint-500">
-            <FileSpreadsheet className="mx-auto h-7 w-7 text-mint-600" />
-            <div className="mt-1.5 text-sm font-semibold text-petrol-900">
-              {appealsFile ? appealsFile.name : 'Выберите файл appeals.csv'}
+          <label className="block cursor-pointer rounded-lg border border-dashed border-ink-400/50 bg-paper-50 p-5 text-center transition hover:border-ink-900">
+            <FileSpreadsheet className="mx-auto h-6 w-6 text-ink-700" />
+            <div className="mt-2 text-sm font-semibold text-ink-900">
+              {appealsFile ? appealsFile.name : 'Выбрать файл appeals.csv'}
             </div>
-            <div className="mt-0.5 text-xs text-slate-500">
-              Колонки: ID, Дата, Текст, Корпус, Аудитория (или аналогичные)
+            <div className="mt-0.5 font-mono text-[11px] text-ink-400">
+              ID · Дата · Текст · Корпус · Аудитория
             </div>
             <input
               type="file"
@@ -136,11 +128,11 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
             />
           </label>
 
-          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
-            <span className="text-slate-700">
+          <label className="flex cursor-pointer items-center justify-between rounded-lg border border-paper-200 bg-paper-50 px-3.5 py-2.5 text-xs">
+            <span className="text-ink-700">
               {deptFile ? `Справочник: ${deptFile.name}` : 'Свой departments.csv (необязательно)'}
             </span>
-            <span className="font-semibold text-mint-600">Выбрать</span>
+            <span className="font-semibold text-signal-600">Выбрать</span>
             <input
               type="file"
               accept=".csv"
@@ -149,86 +141,71 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
             />
           </label>
 
-          <label className="flex items-center gap-2.5 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
+          <label className="flex items-center gap-2.5 text-xs text-ink-700">
             <input
               type="checkbox"
               checked={useLlm}
               onChange={(e) => setUseLlm(e.target.checked)}
-              className="h-4 w-4 rounded accent-mint-600"
+              className="h-4 w-4 rounded accent-signal-500"
             />
-            <span>
-              Улучшать формулировки карточек через активную LLM (с авто-резервом без LLM)
-            </span>
+            <span>Сразу обогатить карточки через активную LLM (медленнее, но подробнее)</span>
           </label>
 
           <button
             type="submit"
             disabled={!appealsFile || loading}
-            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-petrol-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-petrol-800 disabled:opacity-45"
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-ink-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-ink-800 disabled:opacity-40"
           >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            Запустить анализ нового CSV
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            Запустить анализ CSV
           </button>
         </form>
 
-        {/* Быстрые встроенные наборы для демо */}
-        <div className="mt-5 border-t border-slate-100 pt-4">
-          <div className="text-xs font-semibold text-slate-600">
-            Или переключить готовый проверочный набор:
-          </div>
+        <div className="mt-5 border-t border-paper-200 pt-4">
+          <div className="text-xs font-medium text-ink-500">Готовые проверочные наборы:</div>
           <div className="mt-2 grid gap-2 sm:grid-cols-3">
             <button
               type="button"
               disabled={loading}
               onClick={() => handlePreset('demo', 'Демо ЧГУ (345)')}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs transition hover:border-mint-500 hover:bg-mint-50"
+              className="rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-left text-xs transition hover:border-ink-900"
             >
-              <div className="font-semibold text-petrol-900">Демо ЧГУ</div>
-              <div className="text-slate-500">345 обращений · UTF-8</div>
+              <div className="font-semibold text-ink-900">Демо ЧГУ</div>
+              <div className="font-mono text-[11px] text-ink-400">345 · UTF-8</div>
             </button>
             <button
               type="button"
               disabled={loading}
-              onClick={() => handlePreset('holdout', 'Новый набор Holdout (150)')}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs transition hover:border-mint-500 hover:bg-mint-50"
+              onClick={() => handlePreset('holdout', 'Новый Holdout (150)')}
+              className="rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-left text-xs transition hover:border-ink-900"
             >
-              <div className="font-semibold text-petrol-900">Новый набор (Holdout)</div>
-              <div className="text-slate-500">150 незнакомых обращ.</div>
+              <div className="font-semibold text-ink-900">Holdout</div>
+              <div className="font-mono text-[11px] text-ink-400">150 новых</div>
             </button>
             <button
               type="button"
               disabled={loading}
-              onClick={() => handlePreset('holdout_cp1251', 'Excel Windows-1251')}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs transition hover:border-mint-500 hover:bg-mint-50"
+              onClick={() => handlePreset('holdout_cp1251', 'Excel cp1251')}
+              className="rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-left text-xs transition hover:border-ink-900"
             >
-              <div className="font-semibold text-petrol-900">Стресс-тест Excel</div>
-              <div className="text-slate-500">cp1251 · «;» · др. колонки</div>
+              <div className="font-semibold text-ink-900">Excel тест</div>
+              <div className="font-mono text-[11px] text-ink-400">cp1251 · «;»</div>
             </button>
           </div>
         </div>
 
         {error && (
-          <div className="mt-3 rounded-xl bg-rose-50 p-3 text-xs font-medium text-rose-800 ring-1 ring-rose-200">
+          <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
             {error}
           </div>
         )}
       </section>
 
-      {/* Блок 2: Живая подача нового обращения (аналог Telegram-бота на сайте) */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
-            <MessageSquarePlus className="h-5 w-5" />
-          </span>
-          <div>
-            <h2 className="font-display text-base font-bold text-petrol-950">
-              Живая подача обращения
-            </h2>
-            <p className="text-xs text-slate-500">
-              Тот же пайплайн, что и в Telegram-боте: ПДн скрываются и сигнал сразу попадает на дашборд
-            </p>
-          </div>
-        </div>
+      <section className="rounded-xl border border-paper-200 bg-white p-5">
+        <h2 className="font-display text-base font-bold text-ink-950">Живая подача обращения</h2>
+        <p className="mt-0.5 text-xs text-ink-500">
+          Работает по тому же пайплайну, что и Telegram-бот @MegaMozgQ_bot: скрывает ПДн и сразу обновляет дашборд
+        </p>
 
         <div className="mt-3 flex flex-wrap gap-1.5">
           {QUICK_LIVE_SAMPLES.map((sample) => (
@@ -236,7 +213,7 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
               key={sample.label}
               type="button"
               onClick={() => setLiveText(sample.text)}
-              className="rounded-lg bg-mint-50 px-2.5 py-1 text-xs font-medium text-petrol-800 ring-1 ring-mint-200 transition hover:bg-mint-100"
+              className="rounded-lg border border-paper-200 bg-paper-50 px-2.5 py-1 text-xs text-ink-800 transition hover:border-ink-900"
             >
               {sample.label}
             </button>
@@ -248,8 +225,8 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
             rows={4}
             value={liveText}
             onChange={(e) => setLiveText(e.target.value)}
-            placeholder="Напишите обращение в свободной форме — можно добавить вымышленный телефон или ФИО, чтобы проверить Щит ПДн..."
-            className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-petrol-950 placeholder:text-slate-400 focus:border-mint-500 focus:outline-none focus:ring-2 focus:ring-mint-500/20"
+            placeholder="Опишите проблему в свободной форме (можно добавить вымышленный телефон или ФИО для проверки Щита ПДн)..."
+            className="w-full rounded-lg border border-paper-200 bg-paper-50 p-3 text-sm text-ink-950 placeholder:text-ink-400 focus:border-ink-900 focus:bg-white focus:outline-none"
           />
 
           <div className="grid grid-cols-2 gap-2">
@@ -258,40 +235,39 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
               value={liveBuilding}
               onChange={(e) => setLiveBuilding(e.target.value)}
               placeholder="Корпус (необязательно)"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-mint-500 focus:outline-none"
+              className="rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
             <input
               type="text"
               value={liveRoom}
               onChange={(e) => setLiveRoom(e.target.value)}
               placeholder="Аудитория (необязательно)"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-mint-500 focus:outline-none"
+              className="rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
           </div>
 
           <button
             type="submit"
             disabled={liveSending || liveText.trim().length < 4}
-            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-mint-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-mint-500 disabled:opacity-45"
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-signal-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-signal-600 disabled:opacity-40"
           >
             {liveSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            Отправить в UniPulse
+            Отправить обращение
           </button>
         </form>
 
         {liveResult && (
-          <div className="mt-4 rounded-xl bg-emerald-50 p-3.5 text-xs text-emerald-950 ring-1 ring-emerald-200">
+          <div className="mt-4 rounded-lg border border-signal-500/30 bg-signal-50 p-3.5 text-xs text-ink-900">
             <div className="font-semibold">
               Принято ({liveResult.appealId}) → {liveResult.department}
             </div>
-            <div className="mt-1 text-emerald-900">
-              <strong>Очищенный текст (Щит ПДн, скрыто {liveResult.piiCount}):</strong>{' '}
-              {liveResult.maskedText}
+            <div className="mt-1 text-ink-700">
+              <strong>Щит ПДн (скрыто {liveResult.piiCount}):</strong> {liveResult.maskedText}
             </div>
-            <div className="mt-1.5 font-medium text-petrol-900">
+            <div className="mt-1.5 font-medium text-signal-600">
               {liveResult.incidentTitle
-                ? `Привязано к инциденту: ${liveResult.incidentTitle} (теперь ${liveResult.incidentCount} обращ.)`
-                : 'Записано как единичный сигнал (на дашборде обновлено).'}
+                ? `Привязано: ${liveResult.incidentTitle} (теперь ${liveResult.incidentCount} обращ.)`
+                : 'Записано как единичный сигнал.'}
             </div>
           </div>
         )}

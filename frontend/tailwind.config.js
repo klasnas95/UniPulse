@@ -4,27 +4,30 @@ export default {
   theme: {
     extend: {
       colors: {
-        petrol: {
-          950: '#07171C',
-          900: '#0B2229',
-          800: '#11323C',
-          700: '#184451',
+        ink: {
+          950: '#051318',
+          900: '#071A20',
+          800: '#0F2A33',
+          700: '#1D3E49',
+          500: '#4E636A',
+          400: '#76898F',
         },
-        mint: {
-          50: '#F3F8F7',
-          100: '#E5F2EF',
-          200: '#CBE6E0',
-          500: '#0F8B7D',
-          600: '#0C6F64',
+        paper: {
+          50: '#F6F8F7',
+          100: '#EDF1F0',
+          200: '#DCE3E1',
         },
-        pulse: {
-          alert: '#D9483B',
-          warn: '#C97A16',
-          ok: '#14845B',
+        signal: {
+          50: '#EEF8F6',
+          100: '#D7EFEA',
+          500: '#0C8577',
+          600: '#096B60',
+          alert: '#C93B3B',
+          warn: '#B4690E',
         },
       },
       fontFamily: {
-        sans: ['"Golos Text"', '"Inter"', 'system-ui', 'sans-serif'],
+        sans: ['"Golos Text"', 'system-ui', 'sans-serif'],
         display: ['"Onest"', '"Golos Text"', 'system-ui', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
       },

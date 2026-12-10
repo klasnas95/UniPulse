@@ -1,5 +1,4 @@
 import React from 'react';
-import { Building2, Flame, Layers, RotateCcw } from 'lucide-react';
 import type { BuildingStat, DepartmentStat } from '../types';
 
 interface Props {
@@ -19,75 +18,80 @@ export const CampusHeatmap: React.FC<Props> = ({
   onSelectBuilding,
   onSelectDepartment,
 }) => {
-  const maxDeptAppeals = Math.max(1, ...departments.map((d) => d.appeals_count));
+  const maxBuilding = Math.max(1, ...buildings.map((b) => b.appeals_count));
+  const maxDept = Math.max(1, ...departments.map((d) => d.appeals_count));
 
   return (
     <section className="grid gap-4 lg:grid-cols-12">
-      {/* Левая часть: Тепловая карта корпусов и общежитий ЧГУ */}
-      <div className="rounded-2xl border border-slate-200/90 bg-white p-4 lg:col-span-7">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Building2 className="h-4 w-4 text-mint-600" />
-            <h2 className="font-display text-sm font-bold text-petrol-950">
-              Очаги проблем по корпусам ЧГУ
-            </h2>
-          </div>
-          {selectedBuilding !== 'ALL' && (
+      {/* Строгая матрица корпусов ЧГУ */}
+      <div className="rounded-xl border border-paper-200 bg-white lg:col-span-7">
+        <div className="flex items-center justify-between border-b border-paper-200 px-4 py-3">
+          <h2 className="font-display text-sm font-semibold text-ink-900">
+            Очаги по корпусам ЧГУ
+          </h2>
+          {selectedBuilding !== 'ALL' ? (
             <button
               type="button"
               onClick={() => onSelectBuilding('ALL')}
-              className="inline-flex items-center gap-1 rounded-lg bg-mint-50 px-2 py-1 text-xs font-medium text-petrol-900 hover:bg-mint-100"
+              className="text-xs font-medium text-signal-600 hover:underline"
             >
-              <RotateCcw className="h-3 w-3" />
-              Все корпуса
+              Сбросить фильтр
             </button>
+          ) : (
+            <span className="font-mono text-[11px] text-ink-400">нажмите для фильтра</span>
           )}
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <div className="grid grid-cols-2 divide-x divide-y divide-paper-200 sm:grid-cols-4">
           {buildings.map((b) => {
             const active = selectedBuilding === b.building;
-            const hot = b.critical_count >= 2;
-            const warm = b.critical_count === 1;
-
-            const surfaceCls = active
-              ? 'bg-petrol-900 text-white border-petrol-900'
-              : hot
-                ? 'bg-rose-50/90 text-petrol-950 border-rose-200 hover:border-rose-300'
-                : warm
-                  ? 'bg-amber-50/85 text-petrol-950 border-amber-200 hover:border-amber-300'
-                  : 'bg-mint-50/80 text-petrol-950 border-mint-200/80 hover:border-mint-500/50';
-
+            const barPct = Math.max(8, Math.round((b.appeals_count / maxBuilding) * 100));
             return (
               <button
                 key={b.building}
                 type="button"
                 onClick={() => onSelectBuilding(active ? 'ALL' : b.building)}
-                className={`flex flex-col justify-between rounded-xl border p-3 text-left transition ${surfaceCls}`}
+                className={`flex flex-col justify-between p-3.5 text-left transition ${
+                  active ? 'bg-ink-900 text-white' : 'bg-white hover:bg-paper-50'
+                }`}
               >
                 <div className="flex items-start justify-between gap-1.5">
-                  <span className="text-xs font-bold leading-tight">{b.building}</span>
+                  <span className="text-xs font-semibold leading-snug">{b.building}</span>
                   {b.critical_count > 0 && (
                     <span
-                      className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                        active
-                          ? 'bg-rose-500/30 text-rose-100'
-                          : 'bg-rose-100 text-rose-800'
+                      className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${
+                        active ? 'bg-rose-400' : 'bg-signal-alert'
                       }`}
-                    >
-                      <Flame className="h-2.5 w-2.5" />
-                      {b.critical_count}
-                    </span>
+                      title={`Высокий/критический приоритет: ${b.critical_count}`}
+                    />
                   )}
                 </div>
 
-                <div className="mt-2.5 flex items-baseline justify-between gap-2">
-                  <span className="font-mono text-lg font-bold tabular-nums leading-none">
-                    {b.appeals_count}
-                  </span>
-                  <span className={`text-[11px] ${active ? 'text-mint-200' : 'text-slate-600'}`}>
-                    {b.incidents_count} проблем
-                  </span>
+                <div className="mt-3">
+                  <div className="flex items-baseline justify-between">
+                    <span className="font-mono text-lg font-bold tabular-nums leading-none">
+                      {b.appeals_count}
+                    </span>
+                    <span className={`text-[11px] ${active ? 'text-white/65' : 'text-ink-400'}`}>
+                      {b.incidents_count} гр.
+                    </span>
+                  </div>
+                  <div
+                    className={`mt-2 h-[2px] w-full ${active ? 'bg-white/15' : 'bg-paper-200'}`}
+                  >
+                    <div
+                      className={`h-full ${
+                        b.critical_count >= 2
+                          ? active
+                            ? 'bg-rose-400'
+                            : 'bg-signal-alert'
+                          : active
+                            ? 'bg-teal-300'
+                            : 'bg-signal-500'
+                      }`}
+                      style={{ width: `${barPct}%` }}
+                    />
+                  </div>
                 </div>
               </button>
             );
@@ -95,59 +99,53 @@ export const CampusHeatmap: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Правая часть: Нагрузка на подразделения ЧГУ */}
-      <div className="rounded-2xl border border-slate-200/90 bg-white p-4 lg:col-span-5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-mint-600" />
-            <h2 className="font-display text-sm font-bold text-petrol-950">
-              Нагрузка на службы
-            </h2>
-          </div>
-          {selectedDepartment !== 'ALL' && (
+      {/* Строгая сводка нагрузки на подразделения */}
+      <div className="rounded-xl border border-paper-200 bg-white lg:col-span-5">
+        <div className="flex items-center justify-between border-b border-paper-200 px-4 py-3">
+          <h2 className="font-display text-sm font-semibold text-ink-900">
+            Нагрузка на подразделения
+          </h2>
+          {selectedDepartment !== 'ALL' ? (
             <button
               type="button"
               onClick={() => onSelectDepartment('ALL')}
-              className="inline-flex items-center gap-1 rounded-lg bg-mint-50 px-2 py-1 text-xs font-medium text-petrol-900 hover:bg-mint-100"
+              className="text-xs font-medium text-signal-600 hover:underline"
             >
-              <RotateCcw className="h-3 w-3" />
-              Сбросить
+              Все службы
             </button>
+          ) : (
+            <span className="font-mono text-[11px] text-ink-400">обращ. / групп</span>
           )}
         </div>
 
-        <div className="mt-3 space-y-2">
+        <div className="divide-y divide-paper-100">
           {departments.slice(0, 7).map((d) => {
             const active = selectedDepartment === d.department;
-            const pct = Math.max(8, Math.round((d.appeals_count / maxDeptAppeals) * 100));
+            const pct = Math.max(6, Math.round((d.appeals_count / maxDept) * 100));
             return (
               <button
                 key={d.department}
                 type="button"
                 onClick={() => onSelectDepartment(active ? 'ALL' : d.department)}
-                className={`block w-full rounded-xl px-2.5 py-2 text-left transition ${
-                  active ? 'bg-petrol-900 text-white' : 'hover:bg-mint-50'
+                className={`block w-full px-4 py-2.5 text-left transition ${
+                  active ? 'bg-ink-900 text-white' : 'hover:bg-paper-50'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate font-semibold">{d.department}</span>
+                  <span className="truncate font-medium">{d.department}</span>
                   <span
                     className={`shrink-0 font-mono text-[11px] tabular-nums ${
-                      active ? 'text-mint-200' : 'text-slate-600'
+                      active ? 'text-teal-200' : 'text-ink-500'
                     }`}
                   >
-                    {d.appeals_count} · {d.incidents_count} гр.
+                    {d.appeals_count} / {d.incidents_count}
                   </span>
                 </div>
                 <div
-                  className={`mt-1.5 h-1.5 w-full overflow-hidden rounded-full ${
-                    active ? 'bg-white/15' : 'bg-mint-100'
-                  }`}
+                  className={`mt-1.5 h-[2px] w-full ${active ? 'bg-white/15' : 'bg-paper-100'}`}
                 >
                   <div
-                    className={`h-full rounded-full transition-all ${
-                      active ? 'bg-mint-200' : 'bg-mint-600'
-                    }`}
+                    className={`h-full ${active ? 'bg-teal-300' : 'bg-ink-900'}`}
                     style={{ width: `${pct}%` }}
                   />
                 </div>

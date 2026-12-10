@@ -16,7 +16,9 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    MenuButtonWebApp,
     Message,
+    WebAppInfo,
 )
 from dotenv import load_dotenv
 
@@ -41,7 +43,13 @@ DEMO_EXAMPLES = {
 def _main_keyboard() -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if PUBLIC_APP_URL.startswith("https://"):
-        rows.append([InlineKeyboardButton(text="📊 Открыть дашборд UniPulse", url=PUBLIC_APP_URL)])
+        rows.append([
+            InlineKeyboardButton(
+                text="📊 Открыть UniPulse внутри Telegram",
+                web_app=WebAppInfo(url=PUBLIC_APP_URL),
+            )
+        ])
+        rows.append([InlineKeyboardButton(text="🌐 Открыть сайт в браузере", url=PUBLIC_APP_URL)])
     rows.append([InlineKeyboardButton(text="⚡ Тест: сбой сети в ауд. 305 (+ПДн)", callback_data="demo_305")])
     rows.append([InlineKeyboardButton(text="❄️ Тест: холод в ауд. 412", callback_data="demo_heat")])
     rows.append([InlineKeyboardButton(text="📄 Получить PDF-отчёт (/report)", callback_data="get_report")])
@@ -222,6 +230,17 @@ async def main() -> None:
         sys.exit(1)
 
     bot = Bot(token=token)
+    if PUBLIC_APP_URL.startswith("https://"):
+        try:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(
+                    text="UniPulse",
+                    web_app=WebAppInfo(url=PUBLIC_APP_URL),
+                )
+            )
+            logger.info("Set Telegram WebApp Menu Button -> %s", PUBLIC_APP_URL)
+        except Exception as exc:
+            logger.warning("Could not set WebApp menu button: %s", exc)
     dp = Dispatcher()
     dp.include_router(router)
     logger.info("UniPulse Telegram bot started (API=%s, PUBLIC=%s)", API_INTERNAL_URL, PUBLIC_APP_URL)

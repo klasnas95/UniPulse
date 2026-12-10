@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bot, Loader2, Send, Sparkles, User } from 'lucide-react';
+import { ArrowUpRight, Loader2, Send } from 'lucide-react';
 import { api } from '../api';
 import type { AnalystChatMessage } from '../types';
 
@@ -38,7 +38,7 @@ export const AnalystChatTab: React.FC<Props> = ({ datasetName, onJumpToIncident 
   const [messages, setMessages] = useState<ChatItem[]>([
     {
       role: 'assistant',
-      content: `Я ИИ-аналитик UniPulse. Я вижу все карточки и обращения из набора «${datasetName}» (персональные данные скрыты). Задайте вопрос — отвечу строго по фактам со ссылками на ID проблем.`,
+      content: `ИИ-аналитик UniPulse подключён к набору «${datasetName}». Все персональные данные предварительно скрыты. Задайте вопрос — отвечу по фактам со ссылками на ID проблем.`,
     },
   ]);
   const [input, setInput] = useState('');
@@ -72,7 +72,7 @@ export const AnalystChatTab: React.FC<Props> = ({ datasetName, onJumpToIncident 
         ...prev,
         {
           role: 'assistant',
-          content: `Не удалось получить ответ: ${err instanceof Error ? err.message : 'ошибка сервера'}`,
+          content: `Ошибка запроса: ${err instanceof Error ? err.message : 'сервер недоступен'}`,
         },
       ]);
     } finally {
@@ -81,83 +81,63 @@ export const AnalystChatTab: React.FC<Props> = ({ datasetName, onJumpToIncident 
   };
 
   return (
-    <section className="flex flex-col rounded-2xl border border-slate-200/90 bg-white shadow-sm">
-      {/* Заголовок */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-petrol-900 text-mint-200">
-            <Sparkles className="h-5 w-5" />
-          </span>
-          <div>
-            <h2 className="font-display text-base font-bold text-petrol-950">
-              ИИ-Аналитик ЧГУ
-            </h2>
-            <p className="text-xs text-slate-500">
-              Вопросы к загруженным обращениям с проверкой фактов и ссылками на карточки проблем
-            </p>
-          </div>
-        </div>
+    <section className="mx-auto max-w-4xl rounded-xl border border-paper-200 bg-white">
+      <div className="border-b border-paper-200 px-5 py-4">
+        <h2 className="font-display text-lg font-bold text-ink-950">ИИ-Аналитик ЧГУ</h2>
+        <p className="mt-0.5 text-xs text-ink-500">
+          Ответы строго по загруженным обращениям с проверяемыми ссылками на карточки проблем
+        </p>
       </div>
 
-      {/* Быстрые вопросы */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-100 bg-mint-50/50 px-4 py-2.5">
+      <div className="flex flex-wrap gap-1.5 border-b border-paper-200 bg-paper-50 px-5 py-3">
         {STARTER_PROMPTS.map((prompt) => (
           <button
             key={prompt}
             type="button"
             disabled={loading}
             onClick={() => sendQuestion(prompt)}
-            className="rounded-lg border border-mint-200 bg-white px-2.5 py-1 text-left text-xs font-medium text-petrol-900 transition hover:border-mint-500 hover:bg-mint-50 disabled:opacity-50"
+            className="rounded-lg border border-paper-200 bg-white px-3 py-1.5 text-left text-xs text-ink-800 transition hover:border-ink-900 disabled:opacity-50"
           >
             {prompt}
           </button>
         ))}
       </div>
 
-      {/* Лента сообщений */}
-      <div className="max-h-[460px] min-h-[260px] space-y-3 overflow-y-auto p-4">
+      <div className="max-h-[480px] min-h-[280px] space-y-4 overflow-y-auto px-5 py-5">
         {messages.map((m, idx) => (
           <div
             key={idx}
-            className={`flex items-start gap-2.5 ${m.role === 'user' ? 'flex-row-reverse' : ''}`}
+            className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
           >
-            <span
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                m.role === 'user'
-                  ? 'bg-mint-600 text-white'
-                  : 'bg-petrol-900 text-mint-200'
-              }`}
-            >
-              {m.role === 'user' ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
-            </span>
-
             <div
-              className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+              className={`max-w-[86%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
                 m.role === 'user'
-                  ? 'bg-petrol-900 text-white'
-                  : 'bg-slate-50 text-petrol-950 ring-1 ring-slate-200/80'
+                  ? 'bg-ink-900 text-white'
+                  : 'border border-paper-200 bg-paper-50 text-ink-900'
               }`}
             >
               <div className="whitespace-pre-wrap">{renderRichText(m.content)}</div>
 
               {m.cited && m.cited.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5 border-t border-slate-200/70 pt-2">
+                <div className="mt-3 flex flex-wrap gap-1.5 border-t border-paper-200 pt-2.5">
                   {m.cited.map((cid) => (
                     <button
                       key={cid}
                       type="button"
                       onClick={() => onJumpToIncident(cid)}
-                      className="rounded-md bg-mint-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-petrol-900 hover:bg-mint-200"
+                      className="inline-flex items-center gap-1 rounded-md border border-paper-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-900 transition hover:border-signal-500 hover:text-signal-600"
                     >
-                      Открыть {cid}
+                      {cid}
+                      <ArrowUpRight className="h-3 w-3" />
                     </button>
                   ))}
                 </div>
               )}
 
               {m.provider && (
-                <div className="mt-1.5 font-mono text-[10px] text-slate-500">
-                  {m.provider} {m.latencyMs ? `· ${m.latencyMs} мс` : ''}
+                <div className="mt-2 font-mono text-[10px] text-ink-400">
+                  {m.provider}
+                  {m.latencyMs ? ` · ${(m.latencyMs / 1000).toFixed(1)} с` : ''}
                 </div>
               )}
             </div>
@@ -165,35 +145,34 @@ export const AnalystChatTab: React.FC<Props> = ({ datasetName, onJumpToIncident 
         ))}
 
         {loading && (
-          <div className="flex items-center gap-2 text-xs text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin text-mint-600" />
-            ИИ-Аналитик изучает карточки проблем...
+          <div className="flex items-center gap-2 text-xs text-ink-500">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-signal-500" />
+            Анализирую сводку проблем...
           </div>
         )}
       </div>
 
-      {/* Поле ввода */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           sendQuestion(input);
         }}
-        className="flex items-center gap-2 border-t border-slate-100 p-3"
+        className="flex items-center gap-2 border-t border-paper-200 p-3.5"
       >
         <input
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Спросите про корпуса, службы, ауд. 305 или сводку для ректора..."
-          className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-mint-500 focus:outline-none focus:ring-2 focus:ring-mint-500/20"
+          placeholder="Спросите про любой корпус, аудиторию или службу..."
+          className="min-w-0 flex-1 rounded-lg border border-paper-200 bg-paper-50 px-3.5 py-2.5 text-sm focus:border-ink-900 focus:bg-white focus:outline-none"
         />
         <button
           type="submit"
           disabled={loading || input.trim().length < 2}
-          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-petrol-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-petrol-800 disabled:opacity-45"
+          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-ink-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-ink-800 disabled:opacity-40"
         >
-          <Send className="h-4 w-4" />
-          <span className="hidden sm:inline">Спросить</span>
+          <Send className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Отправить</span>
         </button>
       </form>
     </section>
