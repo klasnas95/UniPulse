@@ -29,5 +29,6 @@ Thumbs.db
 .vscode/
 .idea/
 .agents/
+NEW_CHAT_BRIEF.md
 skills-lock.json
 *.log
