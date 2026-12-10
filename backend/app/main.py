@@ -1,0 +1,216 @@
+"""FastAPI-сервер UniPulse: REST API + выдача собранного React SPA на одном порту."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from .config import FRONTEND_DIST_DIR
+from .exporter import export_executive_pdf, export_incidents_csv, export_result_json
+from .models import (
+    DetachAppealRequest,
+    LiveAppealInput,
+    MergeIncidentsRequest,
+    OperatorActionRequest,
+    SettingsUpdateRequest,
+)
+from .state import AppState
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger("unipulse.api")
+
+state = AppState()
+
+app = FastAPI(
+    title="UniPulse — Цифровой пульс университета",
+    description="ИИ-система выявления системных проблем университета по обращениям студентов и сотрудников.",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "profile": state.config.llm.profile,
+        "llm_provider": state.config.llm.provider,
+        "embedding_model": state.config.llm.embedding_model,
+        "dataset_loaded": state.result.dataset_name if state.result else None,
+        "telegram_configured": bool(state.config.telegram_bot_token.strip()),
+    }
+
+
+@app.get("/api/analysis")
+def get_analysis() -> dict[str, Any]:
+    res = state.ensure_demo_loaded(use_llm=False)
+    return res.model_dump()
+
+
+@app.post("/api/analyze/preset/{preset}")
+def analyze_preset(
+    preset: str,
+    use_llm: bool = Query(default=False),
+) -> dict[str, Any]:
+    try:
+        res = state.analyze_preset(preset=preset, use_llm=use_llm)
+        return res.model_dump()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Preset analysis failed")
+        raise HTTPException(status_code=500, detail=f"Ошибка анализа: {exc}") from exc
+
+
+@app.post("/api/analyze/upload")
+async def analyze_upload(
+    appeals_file: UploadFile = File(...),
+    departments_file: UploadFile | None = File(default=None),
+    use_llm: bool = Form(default=True),
+    column_overrides_json: str = Form(default=""),
+) -> dict[str, Any]:
+    try:
+        appeals_bytes = await appeals_file.read()
+        if not appeals_bytes:
+            raise HTTPException(status_code=400, detail="Загруженный CSV-файл пуст.")
+        dept_bytes = await departments_file.read() if departments_file else None
+        overrides = json.loads(column_overrides_json) if column_overrides_json.strip() else None
+        res = state.analyze_bytes(
+            appeals_bytes=appeals_bytes,
+            filename=appeals_file.filename or "uploaded.csv",
+            departments_bytes=dept_bytes,
+            use_llm=use_llm,
+            column_overrides=overrides,
+        )
+        return res.model_dump()
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("CSV upload analysis failed")
+        raise HTTPException(status_code=500, detail=f"Ошибка обработки CSV: {exc}") from exc
+
+
+@app.post("/api/appeals/live")
+def add_live_appeal(payload: LiveAppealInput) -> dict[str, Any]:
+    outcome = state.add_live_appeal(payload)
+    return {
+        "appeal": outcome["appeal"].model_dump(),
+        "matched_incident": (
+            outcome["matched_incident"].model_dump() if outcome["matched_incident"] else None
+        ),
+        "created_new_incident": outcome["created_new_incident"],
+        "match_score": outcome["match_score"],
+        "summary": state.ensure_demo_loaded(use_llm=False).summary.model_dump(),
+    }
+
+
+@app.patch("/api/incidents/{incident_id}")
+def update_incident(incident_id: str, action: OperatorActionRequest) -> dict[str, Any]:
+    try:
+        return state.update_incident(incident_id, action)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/incidents/detach")
+def detach_appeal(req: DetachAppealRequest) -> dict[str, Any]:
+    try:
+        res = state.detach_appeal(req.incident_id, req.appeal_id)
+        return res.model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/incidents/merge")
+def merge_incidents(req: MergeIncidentsRequest) -> dict[str, Any]:
+    try:
+        res = state.merge_incidents(req.source_incident_id, req.target_incident_id)
+        return res.model_dump()
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/settings")
+def get_settings() -> dict[str, Any]:
+    return state.config.llm.public_view()
+
+
+@app.post("/api/settings")
+def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
+    return state.update_llm_settings(req)
+
+
+@app.post("/api/settings/test")
+def test_settings(provider: str | None = Query(default=None)) -> dict[str, Any]:
+    return state.pipeline.llm.test_connection(provider=provider)  # type: ignore[arg-type]
+
+
+@app.post("/api/evaluate")
+def run_evaluation(dataset: str = Query(default="holdout", pattern="^(demo|holdout)$")) -> dict[str, Any]:
+    report = state.run_evaluation(dataset=dataset)
+    return report.model_dump()
+
+
+@app.get("/api/export/csv")
+def export_csv() -> Response:
+    res = state.ensure_demo_loaded(use_llm=False)
+    data = export_incidents_csv(res)
+    return Response(
+        content=data,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="unipulse_incidents.csv"'},
+    )
+
+
+@app.get("/api/export/json")
+def export_json() -> Response:
+    res = state.ensure_demo_loaded(use_llm=False)
+    data = export_result_json(res)
+    return Response(
+        content=data,
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="unipulse_report.json"'},
+    )
+
+
+@app.get("/api/export/pdf")
+def export_pdf() -> Response:
+    res = state.ensure_demo_loaded(use_llm=False)
+    data = export_executive_pdf(res)
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="unipulse_executive_report.pdf"'},
+    )
+
+
+# Раздача собранного React SPA (один порт для сайта + API!)
+if FRONTEND_DIST_DIR.exists():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str) -> Response:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        candidate: Path = FRONTEND_DIST_DIR / full_path
+        if full_path and candidate.exists() and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))

@@ -1,0 +1,30 @@
+services:
+  # Версия Lite: переключатель режимов (Облачный API / локальная Strata / автономный режим без LLM)
+  unipulse-lite:
+    build:
+      context: .
+      args:
+        UNIPULSE_PROFILE: lite
+    env_file:
+      - .env
+    environment:
+      UNIPULSE_PROFILE: lite
+    ports:
+      - "8000:8000"
+    profiles: ["lite"]
+
+  # Версия Full: то же самое + поддержка встроенной GGUF-модели внутри контейнера
+  unipulse-full:
+    build:
+      context: .
+      args:
+        UNIPULSE_PROFILE: full
+    env_file:
+      - .env
+    environment:
+      UNIPULSE_PROFILE: full
+    volumes:
+      - ./models_cache:/app/models_cache
+    ports:
+      - "8000:8000"
+    profiles: ["full"]

@@ -1,0 +1,447 @@
+"""Двухуровневая кластеризация обращений с защитой от ложных объединений и объяснимостью."""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import datetime
+from typing import Literal
+
+import numpy as np
+from sklearn.cluster import AgglomerativeClustering
+
+from .models import AppealRecord, ClusterEvidence
+
+# Сервисы, способные вызывать массовые сбои на уровне всего вуза (даже в разных корпусах)
+CAMPUS_SYSTEMIC_SERVICES = {
+    "UComplex / ЭИОС",
+    "Стипендия / Выплаты",
+}
+
+# Сервисы, способные вызывать системные сбои на уровне всего корпуса (в разных аудиториях одного корпуса)
+BUILDING_SYSTEMIC_SERVICES = {
+    "Wi-Fi",
+    "Питьевые кулеры",
+    "Расписание",
+    "Горячая вода",
+    "Турникеты / Пропуска",
+    "Уличное освещение",
+}
+
+# Маркеры массовости в тексте (помогают отличать локальную поломку в одной ауд. от сбоя всего сервера)
+MASS_SCOPE_MARKERS = (
+    "по всему вузу",
+    "во всём",
+    "во всем",
+    "на всех этажах",
+    "всех корпусов",
+    "у всех",
+    "у всей",
+    "массов",
+    "сервер",
+    "bad gateway",
+    "502",
+    "504",
+    "timeout",
+    "таймаут",
+    "даже с мобильного",
+    "ни с wi-fi, ни с lte",
+    "всего курса",
+    "всего третьего курса",
+    "всей группы",
+    "весь корпус",
+)
+
+
+def _parse_day(d: str) -> datetime | None:
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(d[:10], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _days_apart(d1: str, d2: str) -> int:
+    dt1, dt2 = _parse_day(d1), _parse_day(d2)
+    if dt1 is None or dt2 is None:
+        return 0
+    return abs((dt1 - dt2).days)
+
+
+def _is_numeric_room(room: str | None) -> bool:
+    return bool(room and len(room) >= 2 and room[0].isdigit())
+
+
+class IncidentClusterer:
+    """Гибридная кластеризация: системные аномалии + локальные инциденты с доменными штрафами."""
+
+    def __init__(
+        self,
+        distance_threshold: float = 0.46,
+        time_window_days: int = 7,
+        min_cluster_size: int = 2,
+    ) -> None:
+        self.distance_threshold = distance_threshold
+        self.time_window_days = time_window_days
+        self.min_cluster_size = min_cluster_size
+
+    def cluster(
+        self,
+        appeals: list[AppealRecord],
+        vectors: np.ndarray,
+    ) -> list[dict]:
+        """Возвращает список сырых кластеров (каждый — dict с indices, scope, evidence)."""
+        n = len(appeals)
+        if n == 0:
+            return []
+
+        sim_matrix = np.clip(np.matmul(vectors, vectors.T), -1.0, 1.0)
+        assigned: set[int] = set()
+        raw_clusters: list[dict] = []
+
+        # === УРОВЕНЬ 1: Общеуниверситетские системные сбои (например, упал UComplex по всему вузу) ===
+        campus_clusters = self._detect_campus_systemic(appeals, sim_matrix, assigned)
+        raw_clusters.extend(campus_clusters)
+
+        # === УРОВЕНЬ 2: Системные сбои уровня корпуса (например, Wi-Fi во всём Корпусе 3) ===
+        building_clusters = self._detect_building_systemic(appeals, sim_matrix, assigned)
+        raw_clusters.extend(building_clusters)
+
+        # === УРОВЕНЬ 3: Локальные инциденты (составная матрица расстояний + AgglomerativeClustering) ===
+        remaining = [i for i in range(n) if i not in assigned]
+        if len(remaining) >= self.min_cluster_size:
+            local_clusters = self._cluster_local(appeals, sim_matrix, remaining)
+            raw_clusters.extend(local_clusters)
+
+        # Сортируем по убыванию размера и присваиваем доказательства
+        raw_clusters.sort(key=lambda c: len(c["indices"]), reverse=True)
+        for c in raw_clusters:
+            c["evidence"] = self.build_evidence(
+                appeals=[appeals[i] for i in c["indices"]],
+                sub_sim=sim_matrix[np.ix_(c["indices"], c["indices"])],
+                scope=c["scope"],
+            )
+        return raw_clusters
+
+    def _detect_campus_systemic(
+        self,
+        appeals: list[AppealRecord],
+        sim_matrix: np.ndarray,
+        assigned: set[int],
+    ) -> list[dict]:
+        found: list[dict] = []
+        for svc in CAMPUS_SYSTEMIC_SERVICES:
+            # Кандидаты: содержат этот сервис И НЕ привязаны жёстко к одной конкретной локальной аудитории
+            # (или имеют явные маркеры массового сбоя)
+            candidates = []
+            for i, a in enumerate(appeals):
+                if i in assigned or svc not in a.entities.services:
+                    continue
+                low = a.text_masked.lower()
+                has_mass = any(m in low for m in MASS_SCOPE_MARKERS)
+                # Если в тексте явно упомянута одна аудитория (например «в 305-й не открывается UComplex»)
+                # и нет маркеров массовости — оставляем на локальный уровень!
+                if _is_numeric_room(a.entities.room) and not has_mass:
+                    # Но если в одном и том же коротком окне много разных комнат — ниже проверим!
+                    pass
+                candidates.append(i)
+
+            if len(candidates) < 5:
+                continue
+
+            # Проверяем, действительно ли жалобы охватывают разные здания/комнаты или без локации (массовый сбой)
+            # Отделяем локальную группу в одной конкретной комнате (например, 20 жалоб именно про ауд. 305)
+            room_counts = Counter(
+                appeals[i].entities.room for i in candidates if _is_numeric_room(appeals[i].entities.room)
+            )
+            dominant_local_rooms = {r for r, cnt in room_counts.items() if cnt >= 4}
+
+            systemic_pool = []
+            for i in candidates:
+                a = appeals[i]
+                low = a.text_masked.lower()
+                has_mass = any(m in low for m in MASS_SCOPE_MARKERS)
+                if a.entities.room in dominant_local_rooms and not has_mass:
+                    continue
+                # Исключаем единичные вопросы не про сбой, если их семантика далека от ядра
+                systemic_pool.append(i)
+
+            if len(systemic_pool) < 5:
+                continue
+
+            # Группируем кандидатов по семантике + времени (без штрафа за разные корпуса/комнаты!)
+            sub_groups = self._subcluster_by_semantics_and_time(
+                appeals, sim_matrix, systemic_pool, threshold=0.50, max_days=4
+            )
+            for grp in sub_groups:
+                if len(grp) < 5:
+                    continue
+                # Подтверждаем, что это либо общевузовский сбой (≥2 корпусов или большинство без комнаты),
+                # и не единичный локальный кабинет
+                rooms = {appeals[i].entities.room for i in grp if _is_numeric_room(appeals[i].entities.room)}
+                buildings = {appeals[i].entities.building for i in grp if appeals[i].entities.building}
+                if len(rooms) == 1 and len(buildings) <= 1:
+                    continue
+                found.append({"indices": grp, "scope": "campus_systemic"})
+                assigned.update(grp)
+
+        return found
+
+    def _detect_building_systemic(
+        self,
+        appeals: list[AppealRecord],
+        sim_matrix: np.ndarray,
+        assigned: set[int],
+    ) -> list[dict]:
+        found: list[dict] = []
+        # Группируем по (корпус, системный сервис)
+        buckets: dict[tuple[str, str], list[int]] = {}
+        for i, a in enumerate(appeals):
+            if i in assigned or not a.entities.building:
+                continue
+            for svc in a.entities.services:
+                if svc in BUILDING_SYSTEMIC_SERVICES:
+                    buckets.setdefault((a.entities.building, svc), []).append(i)
+
+        for (building, svc), indices in buckets.items():
+            indices = [i for i in indices if i not in assigned]
+            if len(indices) < 5:
+                continue
+            # Если почти все обращения из одной конкретной комнаты — это локальный, а не корпусной сбой
+            num_rooms = [appeals[i].entities.room for i in indices if _is_numeric_room(appeals[i].entities.room)]
+            distinct_rooms = set(num_rooms)
+            no_room_count = sum(1 for i in indices if not _is_numeric_room(appeals[i].entities.room))
+            # Корпусной системный сбой: либо ≥2 разных аудитории, либо большинство жалоб про весь корпус без номера ауд.
+            if len(distinct_rooms) == 1 and no_room_count < 3:
+                continue
+
+            sub_groups = self._subcluster_by_semantics_and_time(
+                appeals, sim_matrix, indices, threshold=0.49, max_days=5
+            )
+            for grp in sub_groups:
+                if len(grp) < 5:
+                    continue
+                grp_rooms = {appeals[i].entities.room for i in grp if _is_numeric_room(appeals[i].entities.room)}
+                grp_no_room = sum(1 for i in grp if not _is_numeric_room(appeals[i].entities.room))
+                if len(grp_rooms) == 1 and grp_no_room < 3:
+                    continue
+                found.append({"indices": grp, "scope": "building_systemic"})
+                assigned.update(grp)
+        return found
+
+    def _subcluster_by_semantics_and_time(
+        self,
+        appeals: list[AppealRecord],
+        sim_matrix: np.ndarray,
+        indices: list[int],
+        threshold: float,
+        max_days: int,
+    ) -> list[list[int]]:
+        m = len(indices)
+        if m < 2:
+            return []
+        dist = np.zeros((m, m), dtype=np.float32)
+        for a_i in range(m):
+            i = indices[a_i]
+            for a_j in range(a_i + 1, m):
+                j = indices[a_j]
+                d = 1.0 - float(sim_matrix[i, j])
+                if appeals[i].department != appeals[j].department:
+                    d += 0.55
+                gap = _days_apart(appeals[i].date, appeals[j].date)
+                if gap > max_days:
+                    d += min(0.6, 0.12 * (gap - max_days))
+                # Бонус за пересечение сервисов
+                shared_svc = set(appeals[i].entities.services) & set(appeals[j].entities.services)
+                if shared_svc:
+                    d -= 0.08
+                d = float(np.clip(d, 0.0, 2.0))
+                dist[a_i, a_j] = d
+                dist[a_j, a_i] = d
+
+        labels = AgglomerativeClustering(
+            n_clusters=None,
+            metric="precomputed",
+            linkage="average",
+            distance_threshold=threshold,
+        ).fit_predict(dist)
+
+        groups: dict[int, list[int]] = {}
+        for pos, lbl in enumerate(labels):
+            groups.setdefault(int(lbl), []).append(indices[pos])
+        return [g for g in groups.values() if len(g) >= self.min_cluster_size]
+
+    def _cluster_local(
+        self,
+        appeals: list[AppealRecord],
+        sim_matrix: np.ndarray,
+        indices: list[int],
+    ) -> list[dict]:
+        """Локальная кластеризация с жёсткой защитой от ложных объединений разных аудиторий/корпусов."""
+        m = len(indices)
+        dist = np.zeros((m, m), dtype=np.float32)
+
+        for a_i in range(m):
+            i = indices[a_i]
+            ai = appeals[i]
+            bi, ri = ai.entities.building, ai.entities.room
+            svc_i = set(ai.entities.services)
+
+            for a_j in range(a_i + 1, m):
+                j = indices[a_j]
+                aj = appeals[j]
+                bj, rj = aj.entities.building, aj.entities.room
+                svc_j = set(aj.entities.services)
+
+                sem = float(sim_matrix[i, j])
+                d = 1.0 - sem
+
+                # 1. Разные подразделения → сильный штраф (не склеивать несвязанные домены)
+                if ai.department != aj.department:
+                    d += 0.55
+
+                # 2. Проверка конфликта / совпадения аудиторий
+                if ri and rj:
+                    if ri == rj:
+                        # Одно и то же помещение + один корпус (или один из корпусов пропущен)
+                        if not bi or not bj or bi == bj:
+                            d -= 0.16 if _is_numeric_room(ri) else 0.10
+                    else:
+                        # Разные известные аудитории → жёсткая защита от ложных склеек!
+                        d += 0.85
+                elif (ri and not rj) or (rj and not ri):
+                    # У одного обращения аудитория указана, у другого пропущена:
+                    # разрешаем сближение только при сильном совпадении смысла и отсутствии конфликта корпусов
+                    d += 0.06
+
+                # 3. Проверка конфликта / совпадения корпусов
+                if bi and bj:
+                    if bi != bj:
+                        d += 0.78
+                    else:
+                        d -= 0.04
+                elif (bi and not bj) or (bj and not bi):
+                    # Если корпуса нет у одного из двух, но аудитории совпали — не штрафуем (восстановленная связь!)
+                    if not (ri and rj and ri == rj):
+                        d += 0.06
+
+                # 4. Проверка разрыва по времени
+                gap = _days_apart(ai.date, aj.date)
+                if gap > self.time_window_days:
+                    d += min(0.75, 0.25 + 0.08 * (gap - self.time_window_days))
+                elif gap <= 2 and ri and rj and ri == rj:
+                    d -= 0.04
+
+                # 5. Совпадение / конфликт извлечённых сервисов
+                if svc_i and svc_j:
+                    if svc_i & svc_j:
+                        d -= 0.07
+                    else:
+                        # Разные явно названные сервисы (например, «Проектор» vs «Wi-Fi» в ИТ)
+                        # Исключение: «UComplex / ЭИОС» + «Интернет / Сеть» в одной аудитории = один сетевой инцидент!
+                        net_pair = {"UComplex / ЭИОС", "Интернет / Сеть", "Wi-Fi"}
+                        if (svc_i & net_pair) and (svc_j & net_pair) and ri and rj and ri == rj:
+                            d -= 0.10
+                        else:
+                            d += 0.28
+
+                d = float(np.clip(d, 0.0, 2.0))
+                dist[a_i, a_j] = d
+                dist[a_j, a_i] = d
+
+        labels = AgglomerativeClustering(
+            n_clusters=None,
+            metric="precomputed",
+            linkage="average",
+            distance_threshold=self.distance_threshold,
+        ).fit_predict(dist)
+
+        groups: dict[int, list[int]] = {}
+        for pos, lbl in enumerate(labels):
+            groups.setdefault(int(lbl), []).append(indices[pos])
+
+        clusters: list[dict] = []
+        for grp in groups.values():
+            if len(grp) < self.min_cluster_size:
+                continue
+            # Финальная проверка качества кластера: не держим кластер из 2 случайных далеких фраз
+            sub = sim_matrix[np.ix_(grp, grp)]
+            triu = sub[np.triu_indices(len(grp), k=1)]
+            avg_sem = float(np.mean(triu)) if len(triu) else 0.0
+            if len(grp) == 2 and avg_sem < 0.56:
+                continue
+            if avg_sem < 0.42:
+                continue
+            clusters.append({"indices": grp, "scope": "local"})
+        return clusters
+
+    @staticmethod
+    def build_evidence(
+        appeals: list[AppealRecord],
+        sub_sim: np.ndarray,
+        scope: Literal["local", "building_systemic", "campus_systemic"],
+    ) -> ClusterEvidence:
+        """Формирует прозрачное объяснение «Почему объединено?» для карточки проблемы."""
+        n = len(appeals)
+        if n > 1:
+            triu = sub_sim[np.triu_indices(n, k=1)]
+            avg_sem = float(np.mean(triu))
+            min_sem = float(np.min(triu))
+        else:
+            avg_sem, min_sem = 1.0, 1.0
+
+        b_counts = Counter(a.entities.building for a in appeals if a.entities.building)
+        r_counts = Counter(a.entities.room for a in appeals if a.entities.room)
+        matched_building = b_counts.most_common(1)[0][0] if b_counts else None
+        matched_room = r_counts.most_common(1)[0][0] if r_counts else None
+
+        if scope == "campus_systemic":
+            matched_building = None if len(b_counts) > 1 else matched_building
+            matched_room = None
+        elif scope == "building_systemic":
+            matched_room = None if len(r_counts) > 1 else matched_room
+
+        recovered = sum(
+            1
+            for a in appeals
+            if a.entities.building_source == "text" or a.entities.room_source == "text"
+        )
+
+        dates = sorted(a.date for a in appeals if a.date)
+        span_days = _days_apart(dates[0], dates[-1]) if len(dates) >= 2 else 0
+
+        svc_counter = Counter(s for a in appeals for s in a.entities.services)
+        shared_services = [s for s, cnt in svc_counter.most_common(4) if cnt >= max(2, n // 4)]
+
+        kw_counter = Counter(k for a in appeals for k in a.entities.keywords)
+        shared_terms = [k for k, cnt in kw_counter.most_common(8) if cnt >= 2][:6]
+
+        parts = [f"Семантическая близость текстов: {round(avg_sem * 100)}%"]
+        if scope == "campus_systemic":
+            parts.append("обнаружен системный сбой на уровне нескольких корпусов вуза")
+        elif scope == "building_systemic" and matched_building:
+            parts.append(f"системный сбой по всему корпусу ({matched_building})")
+        else:
+            loc_bits = [x for x in (matched_building, f"ауд. {matched_room}" if matched_room else None) if x]
+            if loc_bits:
+                parts.append(f"общая локация: {', '.join(loc_bits)}")
+        if recovered:
+            parts.append(f"локация восстановлена из текста у {recovered} обращ.")
+        if span_days == 0:
+            parts.append("все сигналы поступили в один день")
+        else:
+            parts.append(f"временное окно: {span_days} дн.")
+        if shared_services:
+            parts.append(f"общие объекты: {', '.join(shared_services[:3])}")
+
+        return ClusterEvidence(
+            avg_semantic_similarity=round(avg_sem, 3),
+            min_semantic_similarity=round(min_sem, 3),
+            matched_building=matched_building,
+            matched_room=matched_room,
+            recovered_locations_count=recovered,
+            date_span_days=span_days,
+            shared_services=shared_services,
+            shared_terms=shared_terms,
+            explanation_ru="; ".join(parts) + ".",
+        )

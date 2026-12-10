@@ -1,0 +1,106 @@
+import type {
+  AnalysisResult,
+  EvaluationReport,
+  IncidentCard,
+  LLMProvider,
+  LLMSettingsPublic,
+} from './types';
+
+async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, init);
+  if (!resp.ok) {
+    let msg = `Ошибка сервера (${resp.status})`;
+    try {
+      const err = await resp.json();
+      if (err?.detail) msg = String(err.detail);
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export const api = {
+  getAnalysis: () => jsonRequest<AnalysisResult>('/api/analysis'),
+
+  analyzePreset: (preset: 'demo' | 'holdout' | 'holdout_cp1251', useLlm: boolean) =>
+    jsonRequest<AnalysisResult>(`/api/analyze/preset/${preset}?use_llm=${useLlm}`, {
+      method: 'POST',
+    }),
+
+  uploadCsv: async (appealsFile: File, departmentsFile: File | null, useLlm: boolean) => {
+    const fd = new FormData();
+    fd.append('appeals_file', appealsFile);
+    if (departmentsFile) fd.append('departments_file', departmentsFile);
+    fd.append('use_llm', String(useLlm));
+    return jsonRequest<AnalysisResult>('/api/analyze/upload', {
+      method: 'POST',
+      body: fd,
+    });
+  },
+
+  submitLiveAppeal: (text: string, building?: string, room?: string) =>
+    jsonRequest<{
+      appeal: AnalysisResult['appeals'][number];
+      matched_incident: IncidentCard | null;
+      created_new_incident: boolean;
+      match_score: number;
+    }>('/api/appeals/live', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        building: building || null,
+        room: room || null,
+        channel: 'web',
+      }),
+    }),
+
+  updateIncident: (
+    incidentId: string,
+    body: { status?: IncidentCard['status']; department?: string; operator_note?: string },
+  ) =>
+    jsonRequest<IncidentCard>(`/api/incidents/${encodeURIComponent(incidentId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  detachAppeal: (incidentId: string, appealId: string) =>
+    jsonRequest<AnalysisResult>('/api/incidents/detach', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ incident_id: incidentId, appeal_id: appealId }),
+    }),
+
+  mergeIncidents: (sourceIncidentId: string, targetIncidentId: string) =>
+    jsonRequest<AnalysisResult>('/api/incidents/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source_incident_id: sourceIncidentId,
+        target_incident_id: targetIncidentId,
+      }),
+    }),
+
+  getSettings: () => jsonRequest<LLMSettingsPublic>('/api/settings'),
+
+  updateSettings: (payload: Partial<LLMSettingsPublic>) =>
+    jsonRequest<LLMSettingsPublic>('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  testConnection: (provider: LLMProvider) =>
+    jsonRequest<{ ok: boolean; provider: string; message: string; models?: string[] }>(
+      `/api/settings/test?provider=${encodeURIComponent(provider)}`,
+      { method: 'POST' },
+    ),
+
+  runEvaluation: (dataset: 'holdout' | 'demo') =>
+    jsonRequest<EvaluationReport>(`/api/evaluate?dataset=${dataset}`, {
+      method: 'POST',
+    }),
+};

@@ -1,0 +1,192 @@
+"""Pydantic-схемы данных UniPulse."""
+
+from __future__ import annotations
+
+from typing import Literal
+from pydantic import BaseModel, Field
+
+
+class Department(BaseModel):
+    department_id: str
+    name: str
+    zone: str
+    categories: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    sla_hours: int = 24
+    contact_channel: str = ""
+
+
+class PIIMatch(BaseModel):
+    entity_type: Literal["FIO", "PHONE", "EMAIL", "STUDENT_ID", "PASSPORT", "URL_HANDLE"]
+    placeholder: str
+    source: Literal["regex", "ner"]
+
+
+class ExtractedEntities(BaseModel):
+    building: str | None = None
+    building_source: Literal["csv", "text", "none"] = "none"
+    room: str | None = None
+    room_source: Literal["csv", "text", "none"] = "none"
+    floor: int | None = None
+    pair_number: int | None = None
+    services: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+
+
+class AppealRecord(BaseModel):
+    id: str
+    date: str
+    text_masked: str
+    building_raw: str | None = None
+    room_raw: str | None = None
+    channel: str = "csv"
+    pii_count: int = 0
+    pii_types: dict[str, int] = Field(default_factory=dict)
+    entities: ExtractedEntities = Field(default_factory=ExtractedEntities)
+    department: str = "Требует уточнения"
+    category: str = "Общее"
+    classification_confidence: float = 0.0
+    incident_id: str | None = None
+
+
+class ClusterEvidence(BaseModel):
+    avg_semantic_similarity: float = 0.0
+    min_semantic_similarity: float = 0.0
+    matched_building: str | None = None
+    matched_room: str | None = None
+    recovered_locations_count: int = 0
+    date_span_days: int = 0
+    shared_services: list[str] = Field(default_factory=list)
+    shared_terms: list[str] = Field(default_factory=list)
+    explanation_ru: str = ""
+
+
+class IncidentCard(BaseModel):
+    incident_id: str
+    scope: Literal["local", "building_systemic", "campus_systemic"] = "local"
+    title: str
+    summary: str
+    hypothesis_note: str = "Гипотеза ИИ — связь требует подтверждения специалистом"
+    severity: Literal["critical", "high", "medium", "low"] = "medium"
+    priority_score: float = 0.0
+    confidence: float = 0.0
+    department: str
+    category: str
+    recommended_action: str
+    next_step: str
+    building: str | None = None
+    room: str | None = None
+    date_first: str
+    date_last: str
+    appeal_ids: list[str] = Field(default_factory=list)
+    cited_ids: list[str] = Field(default_factory=list)
+    appeals_count: int = 0
+    evidence: ClusterEvidence = Field(default_factory=ClusterEvidence)
+    status: Literal["new", "confirmed", "rejected", "routed"] = "new"
+    operator_note: str = ""
+    generation_mode: str = "extractive_fallback"
+    hallucination_check_passed: bool = True
+    pii_redacted_in_cluster: int = 0
+
+
+class PulsePoint(BaseModel):
+    date: str
+    total_appeals: int
+    z_score: float = 0.0
+    is_anomaly: bool = False
+    top_incident_id: str | None = None
+    top_incident_title: str | None = None
+    top_department: str | None = None
+
+
+class AnalysisMetricsSummary(BaseModel):
+    total_appeals: int
+    total_incidents: int
+    systemic_incidents: int
+    largest_incident_size: int
+    grouped_appeals_count: int
+    singleton_appeals_count: int
+    pii_total_redacted: int
+    pii_by_type: dict[str, int] = Field(default_factory=dict)
+    recovered_locations_count: int
+    processing_seconds: float
+    manual_estimate_minutes: float
+    time_saved_percent: float
+    llm_mode_used: str
+    embedding_model_used: str
+
+
+class AnalysisResult(BaseModel):
+    dataset_name: str
+    created_at: str
+    csv_meta: dict = Field(default_factory=dict)
+    summary: AnalysisMetricsSummary
+    departments: list[Department] = Field(default_factory=list)
+    incidents: list[IncidentCard] = Field(default_factory=list)
+    singletons: list[AppealRecord] = Field(default_factory=list)
+    appeals: list[AppealRecord] = Field(default_factory=list)
+    pulse: list[PulsePoint] = Field(default_factory=list)
+
+
+class StressTestResult(BaseModel):
+    name: str
+    passed: bool
+    score: float
+    details: str
+
+
+class EvaluationReport(BaseModel):
+    dataset_name: str
+    total_samples: int
+    classification_accuracy: float
+    classification_macro_f1: float
+    clustering_ari: float
+    clustering_v_measure: float
+    pairwise_precision: float
+    pairwise_recall: float
+    pairwise_f1: float
+    false_merge_rate: float
+    processing_seconds: float
+    manual_estimate_minutes: float
+    speedup_factor: float
+    stress_tests: list[StressTestResult] = Field(default_factory=list)
+    embedding_model: str = ""
+    threshold: float = 0.46
+
+
+class LiveAppealInput(BaseModel):
+    text: str = Field(..., min_length=3, max_length=2000)
+    building: str | None = None
+    room: str | None = None
+    date: str | None = None
+    channel: str = "telegram"
+
+
+class OperatorActionRequest(BaseModel):
+    status: Literal["new", "confirmed", "rejected", "routed"] | None = None
+    department: str | None = None
+    operator_note: str | None = None
+
+
+class MergeIncidentsRequest(BaseModel):
+    source_incident_id: str
+    target_incident_id: str
+
+
+class DetachAppealRequest(BaseModel):
+    incident_id: str
+    appeal_id: str
+
+
+class SettingsUpdateRequest(BaseModel):
+    provider: Literal["cloud_api", "strata_local", "embedded_local", "extractive_fallback"] | None = None
+    cloud_api_base_url: str | None = None
+    cloud_api_key: str | None = None
+    cloud_api_model: str | None = None
+    strata_api_base_url: str | None = None
+    strata_api_key: str | None = None
+    strata_api_model: str | None = None
+    embedding_model: str | None = None
+    cluster_threshold: float | None = None
+    time_window_days: int | None = None
+    auto_fallback: bool | None = None
