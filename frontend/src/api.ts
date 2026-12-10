@@ -1,5 +1,7 @@
 import type {
   AnalysisResult,
+  AnalystChatMessage,
+  AnalystChatResponse,
   EvaluationReport,
   IncidentCard,
   LLMProvider,
@@ -67,6 +69,23 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  enrichIncident: (incidentId: string) =>
+    jsonRequest<IncidentCard>(`/api/incidents/${encodeURIComponent(incidentId)}/enrich`, {
+      method: 'POST',
+    }),
+
+  enrichTopIncidents: (limit = 8) =>
+    jsonRequest<AnalysisResult>(`/api/analysis/enrich?limit=${limit}`, {
+      method: 'POST',
+    }),
+
+  askAnalyst: (question: string, history: AnalystChatMessage[]) =>
+    jsonRequest<AnalystChatResponse>('/api/analyst/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, history }),
+    }),
+
   detachAppeal: (incidentId: string, appealId: string) =>
     jsonRequest<AnalysisResult>('/api/incidents/detach', {
       method: 'POST',
@@ -94,10 +113,14 @@ export const api = {
     }),
 
   testConnection: (provider: LLMProvider) =>
-    jsonRequest<{ ok: boolean; provider: string; message: string; models?: string[] }>(
-      `/api/settings/test?provider=${encodeURIComponent(provider)}`,
-      { method: 'POST' },
-    ),
+    jsonRequest<{
+      ok: boolean;
+      provider: string;
+      latency_ms?: number;
+      message: string;
+      active_model?: string;
+      models?: string[];
+    }>(`/api/settings/test?provider=${encodeURIComponent(provider)}`, { method: 'POST' }),
 
   runEvaluation: (dataset: 'holdout' | 'demo') =>
     jsonRequest<EvaluationReport>(`/api/evaluate?dataset=${dataset}`, {

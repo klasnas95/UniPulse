@@ -84,10 +84,10 @@ uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
 - Веб-интерфейс (адаптивный для телефона и ПК): `http://localhost:8000`
 - Интерактивная документация API (Swagger): `http://localhost:8000/docs`
 
-### Запуск для очной демонстрации на Windows (сайт + Cloudflare Tunnel + QR + Telegram-бот)
-```powershell
-.\start_demo.ps1
-```
+### Запуск для очной демонстрации на Windows (1 клик)
+- **`1_ЗАПУСТИТЬ_САЙТ.bat`** — запускает сервер и автоматически открывает сайт на `http://127.0.0.1:8000`.
+- **`2_ЗАПУСТИТЬ_ДЛЯ_ТЕЛЕФОНА.bat`** — отключает сон ПК, поднимает сайт + Cloudflare Tunnel (публичная HTTPS-ссылка + QR-код `docs/demo_qr.png`) + Telegram-бота.
+- **`3_ПРОВЕРИТЬ_ТЕСТЫ.bat`** — запускает `pytest` и бенчмарк качества.
 
 ### Запуск через Docker (профили Lite и Full)
 ```bash

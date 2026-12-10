@@ -43,7 +43,7 @@ class LLMSettings(BaseModel):
         default_factory=lambda: os.getenv("CLOUD_API_KEY", "")
     )
     cloud_api_model: str = Field(
-        default_factory=lambda: os.getenv("CLOUD_API_MODEL", "claude-sonnet-4-5")
+        default_factory=lambda: os.getenv("CLOUD_API_MODEL", "claude-sonnet-5-5")
     )
     strata_api_base_url: str = Field(
         default_factory=lambda: os.getenv(

@@ -85,3 +85,21 @@ def test_settings_switch_and_masking() -> None:
     t = client.post("/api/settings/test", params={"provider": "extractive_fallback"})
     assert t.status_code == 200
     assert t.json()["ok"] is True
+
+
+def test_building_stats_and_analyst_chat_endpoint() -> None:
+    a = client.get("/api/analysis")
+    assert a.status_code == 200
+    data = a.json()
+    assert len(data["building_stats"]) >= 4
+    assert len(data["department_stats"]) >= 4
+
+    # Проверяем чат ИИ-Аналитика (в автономном режиме — гарантированно быстрый и без сети)
+    client.post("/api/settings", json={"provider": "extractive_fallback"})
+    chat = client.post(
+        "/api/analyst/chat",
+        json={"question": "Сколько персональных данных скрыл Щит ПДн?", "history": []},
+    )
+    assert chat.status_code == 200
+    body = chat.json()
+    assert "ПДн" in body["answer"] or "маскир" in body["answer"].lower()

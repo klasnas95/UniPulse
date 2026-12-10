@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import FRONTEND_DIST_DIR
 from .exporter import export_executive_pdf, export_incidents_csv, export_result_json
 from .models import (
+    AnalystChatRequest,
     DetachAppealRequest,
     LiveAppealInput,
     MergeIncidentsRequest,
@@ -126,6 +127,25 @@ def update_incident(incident_id: str, action: OperatorActionRequest) -> dict[str
         return state.update_incident(incident_id, action)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/incidents/{incident_id}/enrich")
+def enrich_incident(incident_id: str) -> dict[str, Any]:
+    try:
+        return state.enrich_incident(incident_id).model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/analysis/enrich")
+def enrich_top_incidents(limit: int = Query(default=8, ge=1, le=25)) -> dict[str, Any]:
+    res = state.enrich_top_incidents(limit=limit)
+    return res.model_dump()
+
+
+@app.post("/api/analyst/chat")
+def analyst_chat(req: AnalystChatRequest) -> dict[str, Any]:
+    return state.ask_analyst(req).model_dump()
 
 
 @app.post("/api/incidents/detach")

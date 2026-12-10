@@ -6,14 +6,36 @@
   html {
     font-family: 'Golos Text', system-ui, -apple-system, sans-serif;
     scroll-behavior: smooth;
+    caret-color: #0F8B7D;
   }
   h1, h2, h3, .font-display {
     font-family: 'Onest', 'Golos Text', system-ui, sans-serif;
+    letter-spacing: -0.02em;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Тематический аккуратный скроллбар в цветах UniPulse */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #B6D7D0 transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: #B6D7D0;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: #0F8B7D;
 }
 
 @keyframes pulseRing {
@@ -22,11 +44,11 @@
     opacity: 0.75;
   }
   70% {
-    transform: scale(1.85);
+    transform: scale(1.9);
     opacity: 0;
   }
   100% {
-    transform: scale(1.85);
+    transform: scale(1.9);
     opacity: 0;
   }
 }

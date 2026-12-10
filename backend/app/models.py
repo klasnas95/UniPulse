@@ -116,16 +116,51 @@ class AnalysisMetricsSummary(BaseModel):
     embedding_model_used: str
 
 
+class BuildingStat(BaseModel):
+    building: str
+    appeals_count: int
+    incidents_count: int
+    critical_count: int
+    top_incident_id: str | None = None
+    top_incident_title: str | None = None
+
+
+class DepartmentStat(BaseModel):
+    department: str
+    appeals_count: int
+    incidents_count: int
+    sla_hours: int = 24
+
+
 class AnalysisResult(BaseModel):
     dataset_name: str
     created_at: str
     csv_meta: dict = Field(default_factory=dict)
     summary: AnalysisMetricsSummary
     departments: list[Department] = Field(default_factory=list)
+    building_stats: list[BuildingStat] = Field(default_factory=list)
+    department_stats: list[DepartmentStat] = Field(default_factory=list)
     incidents: list[IncidentCard] = Field(default_factory=list)
     singletons: list[AppealRecord] = Field(default_factory=list)
     appeals: list[AppealRecord] = Field(default_factory=list)
     pulse: list[PulsePoint] = Field(default_factory=list)
+
+
+class AnalystChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class AnalystChatRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=1500)
+    history: list[AnalystChatMessage] = Field(default_factory=list)
+
+
+class AnalystChatResponse(BaseModel):
+    answer: str
+    cited_incident_ids: list[str] = Field(default_factory=list)
+    provider_used: str
+    latency_ms: int = 0
 
 
 class StressTestResult(BaseModel):

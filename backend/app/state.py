@@ -6,13 +6,18 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from concurrent.futures import ThreadPoolExecutor
+
 from .config import DATA_DIR, AppConfig, load_config
 from .csv_loader import load_appeals_csv, load_departments_csv
 from .evaluator import evaluate_on_dataset
 from .models import (
     AnalysisResult,
+    AnalystChatRequest,
+    AnalystChatResponse,
     Department,
     EvaluationReport,
+    IncidentCard,
     LiveAppealInput,
     OperatorActionRequest,
     SettingsUpdateRequest,
@@ -203,3 +208,57 @@ class AppState:
             )
             self.last_eval = report
             return report
+
+    def enrich_incident(self, incident_id: str) -> IncidentCard:
+        """Обогащает одну карточку через активную LLM (Qwen-3.8-Max / Strata) с проверкой ID."""
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+            idx = next((i for i, c in enumerate(res.incidents) if c.incident_id == incident_id), -1)
+            if idx < 0:
+                raise KeyError(f"Инцидент {incident_id} не найден")
+            card = res.incidents[idx]
+            by_id = {a.id: a for a in res.appeals}
+            c_appeals = [by_id[aid] for aid in card.appeal_ids if aid in by_id]
+            dept_obj = next((d for d in res.departments if d.name == card.department), None)
+
+        enriched = self.pipeline.llm.generate_card(
+            incident_id=card.incident_id,
+            appeals=c_appeals,
+            evidence=card.evidence,
+            scope=card.scope,
+            department=card.department,
+            category=card.category,
+            dept_obj=dept_obj,
+        )
+        # Сохраняем ручные правки оператора (статус и комментарий)
+        enriched.status = card.status
+        enriched.operator_note = card.operator_note
+
+        with self._lock:
+            for i, c in enumerate(res.incidents):
+                if c.incident_id == incident_id:
+                    res.incidents[i] = enriched
+                    break
+            res.summary.llm_mode_used = enriched.generation_mode
+            return enriched
+
+    def enrich_top_incidents(self, limit: int = 8) -> AnalysisResult:
+        """Параллельно обогащает топ-N приоритетных карточек через активную LLM."""
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+            target_ids = [c.incident_id for c in res.incidents[:limit]]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(self.enrich_incident, target_ids))
+
+        with self._lock:
+            return self.ensure_demo_loaded(use_llm=False)
+
+    def ask_analyst(self, req: AnalystChatRequest) -> AnalystChatResponse:
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+        return self.pipeline.llm.answer_analyst_question(
+            question=req.question,
+            result=res,
+            history=req.history,
+        )

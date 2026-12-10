@@ -1,28 +1,36 @@
 """Единый переключатель LLM (Cloud API / Strata Local / Embedded GGUF / Extractive Fallback)
-с анти-галлюцинационным валидатором ID."""
+с анти-галлюцинационным валидатором ID и ИИ-Аналитиком ЧГУ."""
 
 from __future__ import annotations
 
 import json
 import logging
 import re
-from collections import Counter
+import time
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
 
 from .config import LLMProviderType, LLMSettings
-from .models import AppealRecord, ClusterEvidence, Department, IncidentCard
+from .models import (
+    AnalysisResult,
+    AnalystChatMessage,
+    AnalystChatResponse,
+    AppealRecord,
+    ClusterEvidence,
+    Department,
+    IncidentCard,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class LLMCardPayload(BaseModel):
-    title: str = Field(..., min_length=4, max_length=140)
-    summary: str = Field(..., min_length=10, max_length=600)
-    recommended_action: str = Field(..., min_length=8, max_length=400)
-    next_step: str = Field(..., min_length=5, max_length=160)
+    title: str = Field(..., min_length=4, max_length=240)
+    summary: str = Field(..., min_length=10, max_length=2000)
+    recommended_action: str = Field(..., min_length=8, max_length=1500)
+    next_step: str = Field(..., min_length=5, max_length=400)
     severity: str = Field(default="medium")
     cited_ids: list[str] = Field(default_factory=list)
 
@@ -41,6 +49,36 @@ def _normalize_base_url(url: str) -> str:
     if not clean.endswith("/v1"):
         clean = clean + "/v1"
     return clean
+
+
+def _extract_chat_content(resp: httpx.Response) -> str:
+    """Читает ответ как обычный JSON или как SSE-поток (если прокси игнорирует stream=false)."""
+    ctype = (resp.headers.get("content-type") or "").lower()
+    raw = resp.text.strip()
+    if "text/event-stream" in ctype or raw.startswith("data:"):
+        chunks: list[str] = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            body = line[5:].strip()
+            if not body or body == "[DONE]":
+                continue
+            try:
+                obj = json.loads(body)
+                delta = obj.get("choices", [{}])[0].get("delta", {})
+                if delta.get("content"):
+                    chunks.append(delta["content"])
+                else:
+                    msg = obj.get("choices", [{}])[0].get("message", {})
+                    if msg.get("content"):
+                        chunks.append(msg["content"])
+            except Exception:
+                continue
+        return "".join(chunks)
+
+    data = resp.json()
+    return str(data["choices"][0]["message"]["content"])
 
 
 def _compute_severity_and_priority(
@@ -82,7 +120,6 @@ def build_extractive_card(
     date_first = dates[0] if dates else "2026-12-10"
     date_last = dates[-1] if dates else date_first
 
-    # Формируем заголовок строго из фактов кластера
     main_svc = evidence.shared_services[0] if evidence.shared_services else category
     if scope == "campus_systemic":
         title = f"Системный сбой: {main_svc} (уровень университета)"
@@ -102,7 +139,6 @@ def build_extractive_card(
         loc_str = f" — {', '.join(loc_parts)}" if loc_parts else ""
         title = f"{main_svc}{loc_str}"
 
-    # Берём 2–3 наиболее репрезентативных примера с реальными ID
     sample = appeals[:3]
     sample_ids = [a.id for a in sample]
     quotes = "; ".join(f"[{a.id}] «{a.text_masked[:110].rstrip('.')}»" for a in sample)
@@ -168,12 +204,14 @@ class LLMService:
         self.settings = settings
 
     def test_connection(self, provider: LLMProviderType | None = None) -> dict[str, Any]:
-        """Проверяет доступность выбранного ИИ-провайдера (для кнопки в настройках UI)."""
+        """Проверяет соединение и возвращает список доступных онлайн-моделей + задержку."""
+        t0 = time.perf_counter()
         target = provider or self.settings.provider
         if target == "extractive_fallback":
             return {
                 "ok": True,
                 "provider": target,
+                "latency_ms": 1,
                 "message": "Автономный фактологический режим готов (работает локально без внешней LLM).",
                 "models": [],
             }
@@ -183,21 +221,23 @@ class LLMService:
                 return {
                     "ok": False,
                     "provider": target,
-                    "message": "Не указан путь к файлу .gguf (EMBEDDED_GGUF_PATH). Используйте профиль Full или переключитесь на API/Strata.",
+                    "latency_ms": 1,
+                    "message": "Не указан путь к файлу .gguf (EMBEDDED_GGUF_PATH). Используйте профиль Full или переключитесь на Облачный API / Strata.",
                     "models": [],
                 }
             return {
                 "ok": True,
                 "provider": target,
+                "latency_ms": 1,
                 "message": f"Указан встроенный GGUF-файл: {path}",
                 "models": [path],
             }
 
         base_url, api_key, model = self._resolve_endpoint(target)
         if not base_url:
-            return {"ok": False, "provider": target, "message": "Не указан Base URL.", "models": []}
+            return {"ok": False, "provider": target, "latency_ms": 0, "message": "Не указан Base URL.", "models": []}
         if target == "cloud_api" and not api_key:
-            return {"ok": False, "provider": target, "message": "Не указан API-ключ.", "models": []}
+            return {"ok": False, "provider": target, "latency_ms": 0, "message": "Не указан API-ключ.", "models": []}
 
         headers = {"User-Agent": "UniPulse/1.0"}
         if api_key:
@@ -206,19 +246,40 @@ class LLMService:
         try:
             with httpx.Client(timeout=12.0, trust_env=True) as client:
                 resp = client.get(f"{base_url}/models", headers=headers)
+                latency_ms = int((time.perf_counter() - t0) * 1000)
                 if resp.status_code == 200:
                     payload = resp.json()
-                    models = [m.get("id", "") for m in payload.get("data", []) if isinstance(m, dict)]
+                    raw_models = [m for m in payload.get("data", []) if isinstance(m, dict)]
+                    online = [
+                        m.get("id", "")
+                        for m in raw_models
+                        if m.get("id") and m.get("uptime_status", "ok") == "ok"
+                    ]
+                    all_ids = [m.get("id", "") for m in raw_models if m.get("id")]
+                    shown = online if online else all_ids
+
+                    if target == "strata_local" and not all_ids:
+                        return {
+                            "ok": False,
+                            "provider": target,
+                            "latency_ms": latency_ms,
+                            "message": f"Strata отвечает ({base_url}, {latency_ms} мс), но модель сейчас выключена. Включите модель в Strata.",
+                            "active_model": model,
+                            "models": [],
+                        }
+
                     return {
                         "ok": True,
                         "provider": target,
-                        "message": f"Подключение успешно ({base_url}). Доступно моделей: {len(models)}.",
+                        "latency_ms": latency_ms,
+                        "message": f"Подключено ({base_url}, {latency_ms} мс). Онлайн-моделей: {len(shown)}. Активная: {model}.",
                         "active_model": model,
-                        "models": models[:25],
+                        "models": shown[:50],
                     }
                 return {
                     "ok": False,
                     "provider": target,
+                    "latency_ms": latency_ms,
                     "message": f"Сервер ответил кодом {resp.status_code}: {resp.text[:160]}",
                     "models": [],
                 }
@@ -226,6 +287,7 @@ class LLMService:
             return {
                 "ok": False,
                 "provider": target,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
                 "message": f"Не удалось подключиться к {base_url}: {exc}",
                 "models": [],
             }
@@ -241,7 +303,6 @@ class LLMService:
         dept_obj: Department | None,
     ) -> IncidentCard:
         """Генерирует карточку проблемы выбранным провайдером с авто-резервом и проверкой ID."""
-        # Всегда строим проверенный фактологический скелет
         base_card = build_extractive_card(
             incident_id=incident_id,
             appeals=appeals,
@@ -258,7 +319,8 @@ class LLMService:
             if provider == "extractive_fallback":
                 return base_card
             try:
-                raw_json = self._call_provider(provider, appeals, evidence, scope, department, category)
+                sys_p, usr_p = self._build_card_prompts(appeals, evidence, scope, department, category)
+                raw_json = self._chat_complete(provider, sys_p, usr_p, max_tokens=550)
                 if not raw_json:
                     continue
                 parsed = self._parse_and_validate_payload(raw_json, appeals)
@@ -275,7 +337,7 @@ class LLMService:
                         "next_step": parsed.next_step.strip(),
                         "severity": sev,
                         "cited_ids": parsed.cited_ids or base_card.cited_ids,
-                        "generation_mode": provider,
+                        "generation_mode": f"{provider}:{self._active_model_name(provider)}",
                         "hallucination_check_passed": True,
                     }
                 )
@@ -284,6 +346,120 @@ class LLMService:
                 if not self.settings.auto_fallback:
                     break
         return base_card
+
+    def answer_analyst_question(
+        self,
+        question: str,
+        result: AnalysisResult,
+        history: list[AnalystChatMessage] | None = None,
+    ) -> AnalystChatResponse:
+        """ИИ-Аналитик ЧГУ: отвечает на вопросы руководства строго по загруженным данным."""
+        t0 = time.perf_counter()
+        valid_inc_ids = {c.incident_id for c in result.incidents}
+
+        # Строим компактный фактологический контекст
+        inc_lines = []
+        for c in result.incidents[:25]:
+            loc = ", ".join(x for x in (c.building, f"ауд. {c.room}" if c.room else None) if x) or "весь вуз / не указана"
+            inc_lines.append(
+                f"- [{c.incident_id}] ({c.severity}, {c.appeals_count} обращ., {c.scope}) "
+                f"{c.title} | Служба: {c.department} | Локация: {loc} | Даты: {c.date_first}–{c.date_last} | Статус: {c.status}"
+            )
+
+        b_lines = [
+            f"- {b.building}: {b.appeals_count} обращ., {b.incidents_count} проблем (крит.: {b.critical_count})"
+            for b in result.building_stats[:10]
+        ]
+
+        sys_prompt = (
+            "Ты ИИ-аналитик системы UniPulse (ЧГУ им. А.А. Кадырова). "
+            "Отвечай на вопросы проректора и аналитиков ТОЛЬКО по фактам из сводки ниже.\n"
+            "ПРАВИЛА:\n"
+            "1. Никогда не выдумывай обращения, цифры или аудитории.\n"
+            "2. Всегда ссылайся на ID инцидентов в квадратных скобках, например [INC-01].\n"
+            "3. Отвечай чётко, структурированно и коротко (по делу, на русском языке).\n"
+            "4. Напоминай при необходимости, что связи ИИ — гипотеза, требующая проверки."
+        )
+        context_block = (
+            f"Набор данных: {result.dataset_name}\n"
+            f"Всего обращений: {result.summary.total_appeals}, групп проблем: {result.summary.total_incidents}, "
+            f"единичных сигналов: {result.summary.singleton_appeals_count}, скрыто ПДн: {result.summary.pii_total_redacted}.\n\n"
+            f"Очаги по корпусам:\n" + ("\n".join(b_lines) or "Нет данных") + "\n\n"
+            f"Карточки проблем:\n" + ("\n".join(inc_lines) or "Нет выявленных инцидентов")
+        )
+
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": sys_prompt + "\n\nДАННЫЕ:\n" + context_block}
+        ]
+        for msg in (history or [])[-6:]:
+            messages.append({"role": msg.role, "content": msg.content})
+        messages.append({"role": "user", "content": question})
+
+        for provider in self._provider_fallback_order():
+            if provider == "extractive_fallback":
+                break
+            try:
+                answer = self._chat_messages(provider, messages, max_tokens=700)
+                if answer:
+                    cleaned = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
+                    cited = [
+                        cid
+                        for cid in dict.fromkeys(re.findall(r"INC-\d{2,3}", cleaned))
+                        if cid in valid_inc_ids
+                    ]
+                    return AnalystChatResponse(
+                        answer=cleaned,
+                        cited_incident_ids=cited,
+                        provider_used=f"{provider}:{self._active_model_name(provider)}",
+                        latency_ms=int((time.perf_counter() - t0) * 1000),
+                    )
+            except Exception as exc:
+                logger.warning("Analyst chat failed on %s: %s", provider, exc)
+                if not self.settings.auto_fallback:
+                    break
+
+        # Мгновенный автономный ответ без LLM (поиск по карточкам)
+        fallback_text, cited = self._local_analyst_answer(question, result)
+        return AnalystChatResponse(
+            answer=fallback_text,
+            cited_incident_ids=cited,
+            provider_used="extractive_fallback",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        )
+
+    @staticmethod
+    def _local_analyst_answer(question: str, result: AnalysisResult) -> tuple[str, list[str]]:
+        q_low = question.lower()
+        q_tokens = [t for t in re.findall(r"[а-яёa-z0-9]{3,}", q_low) if t not in {"какие", "что", "где", "как", "самые", "проблемы", "сегодня", "покажи", "расскажи"}]
+
+        scored: list[tuple[int, IncidentCard]] = []
+        for c in result.incidents:
+            hay = f"{c.incident_id} {c.title} {c.summary} {c.department} {c.building or ''} {c.room or ''} {' '.join(c.evidence.shared_terms)}".lower()
+            hits = sum(1 for t in q_tokens if t in hay)
+            if hits > 0:
+                scored.append((hits * 10 + c.appeals_count, c))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        picked = [c for _, c in scored[:4]] if scored else result.incidents[:4]
+
+        if "пдн" in q_low or "персональн" in q_low:
+            types_str = ", ".join(f"{k}: {v}" for k, v in result.summary.pii_by_type.items()) or "не обнаружено"
+            return (
+                f"Щит ПДн автоматически замаскировал {result.summary.pii_total_redacted} персональных данных до анализа ({types_str}). "
+                f"Утечек в карточки и экспорт нет.",
+                [],
+            )
+
+        lines = [
+            f"Сводка по набору «{result.dataset_name}» ({result.summary.total_appeals} обращ. → {result.summary.total_incidents} проблем):"
+        ]
+        for c in picked:
+            loc = ", ".join(x for x in (c.building, f"ауд. {c.room}" if c.room else None) if x) or "весь вуз"
+            lines.append(
+                f"• [{c.incident_id}] {c.title} — {c.appeals_count} обращ. ({loc}) → {c.department}."
+            )
+        lines.append("Примечание: ответ сформирован автономно по данным карточек (LLM отключена или недоступна).")
+        return "\n".join(lines), [c.incident_id for c in picked]
 
     def _provider_fallback_order(self) -> list[LLMProviderType]:
         primary = self.settings.provider
@@ -296,6 +472,15 @@ class LLMService:
         if primary == "embedded_local":
             return ["embedded_local", "strata_local", "cloud_api", "extractive_fallback"]
         return ["extractive_fallback"]
+
+    def _active_model_name(self, provider: LLMProviderType) -> str:
+        if provider == "cloud_api":
+            return self.settings.cloud_api_model
+        if provider == "strata_local":
+            return self.settings.strata_api_model
+        if provider == "embedded_local":
+            return "gguf"
+        return "local"
 
     def _resolve_endpoint(self, provider: LLMProviderType) -> tuple[str, str, str]:
         if provider == "cloud_api":
@@ -312,17 +497,38 @@ class LLMService:
             )
         return "", "", ""
 
-    def _call_provider(
+    def _chat_complete(
+        self, provider: LLMProviderType, sys_prompt: str, user_prompt: str, max_tokens: int = 550
+    ) -> str | None:
+        return self._chat_messages(
+            provider,
+            [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            max_tokens=max_tokens,
+        )
+
+    def _chat_messages(
         self,
         provider: LLMProviderType,
-        appeals: list[AppealRecord],
-        evidence: ClusterEvidence,
-        scope: str,
-        department: str,
-        category: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 600,
     ) -> str | None:
         if provider == "embedded_local":
-            return self._call_embedded_gguf(appeals, evidence, scope, department, category)
+            path = self.settings.embedded_gguf_path.strip()
+            if not path:
+                return None
+            try:
+                from llama_cpp import Llama  # type: ignore[import-not-found]
+            except ImportError:
+                return None
+            if self._embedded_llm is None:
+                self._embedded_llm = Llama(model_path=path, n_ctx=4096, n_gpu_layers=-1, verbose=False)
+            out = self._embedded_llm.create_chat_completion(
+                messages=messages, temperature=0.0, max_tokens=max_tokens
+            )
+            return out["choices"][0]["message"]["content"]
 
         base_url, api_key, model = self._resolve_endpoint(provider)
         if not base_url or not model:
@@ -330,61 +536,53 @@ class LLMService:
         if provider == "cloud_api" and not api_key:
             return None
 
-        sys_prompt, user_prompt = self._build_prompts(appeals, evidence, scope, department, category)
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": "UniPulse/1.0",
-        }
+        headers = {"Content-Type": "application/json", "User-Agent": "UniPulse/1.0"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
         body = {
             "model": model,
             "temperature": 0.0,
-            "max_tokens": 500,
-            "messages": [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "max_tokens": max(max_tokens, 900),
+            "stream": True,
+            "messages": messages,
         }
-
-        timeout = 15.0 if provider == "cloud_api" else 20.0
+        timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
         with httpx.Client(timeout=timeout, trust_env=True) as client:
-            resp = client.post(f"{base_url}/chat/completions", headers=headers, json=body)
-            resp.raise_for_status()
-            data = resp.json()
-            return data["choices"][0]["message"]["content"]
+            with client.stream(
+                "POST", f"{base_url}/chat/completions", headers=headers, json=body
+            ) as resp:
+                resp.raise_for_status()
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "application/json" in ctype and "text/event-stream" not in ctype:
+                    raw_bytes = resp.read()
+                    data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                    return str(data["choices"][0]["message"]["content"])
 
-    def _call_embedded_gguf(
-        self,
-        appeals: list[AppealRecord],
-        evidence: ClusterEvidence,
-        scope: str,
-        department: str,
-        category: str,
-    ) -> str | None:
-        path = self.settings.embedded_gguf_path.strip()
-        if not path:
-            return None
-        try:
-            from llama_cpp import Llama  # type: ignore[import-not-found]
-        except ImportError:
-            return None
-        if self._embedded_llm is None:
-            self._embedded_llm = Llama(model_path=path, n_ctx=4096, n_gpu_layers=-1, verbose=False)
-        sys_prompt, user_prompt = self._build_prompts(appeals, evidence, scope, department, category)
-        out = self._embedded_llm.create_chat_completion(
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.0,
-            max_tokens=450,
-        )
-        return out["choices"][0]["message"]["content"]
+                chunks: list[str] = []
+                for line in resp.iter_lines():
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload_str = line[5:].strip()
+                    if not payload_str or payload_str == "[DONE]":
+                        continue
+                    try:
+                        obj = json.loads(payload_str)
+                        choice = obj.get("choices", [{}])[0]
+                        delta_txt = choice.get("delta", {}).get("content")
+                        if delta_txt:
+                            chunks.append(delta_txt)
+                        else:
+                            msg_txt = choice.get("message", {}).get("content")
+                            if msg_txt:
+                                chunks.append(msg_txt)
+                    except Exception:
+                        continue
+                return "".join(chunks)
 
     @staticmethod
-    def _build_prompts(
+    def _build_card_prompts(
         appeals: list[AppealRecord],
         evidence: ClusterEvidence,
         scope: str,
@@ -393,26 +591,24 @@ class LLMService:
     ) -> tuple[str, str]:
         sys_prompt = (
             "Ты аналитик системы UniPulse (ЧГУ им. А.А. Кадырова). "
-            "Твоя задача — строго по переданным обращениям сформировать карточку проблемы в формате JSON.\n"
+            "Сформируй ёмкую управленческую карточку проблемы строго в формате JSON.\n"
             "ЖЕСТКИЕ ПРАВИЛА:\n"
             "1. НЕ выдумывай факты, аудитории, даты или причины, которых нет в обращениях.\n"
-            "2. Формулируй связь как гипотезу, требующую проверки.\n"
-            "3. В поле cited_ids укажи ТОЛЬКО реальные ID из переданного списка.\n"
-            "4. Отвечай строго валидным JSON без markdown-оберток с ключами: "
-            "title, summary, recommended_action, next_step, severity (critical|high|medium|low), cited_ids (список строк)."
+            "2. Формулируй причину как гипотезу, требующую проверки.\n"
+            "3. В поле cited_ids укажи ТОЛЬКО реальные ID из переданного списка (3–5 ключевых).\n"
+            "4. В summary кратко обобщи масштаб, симптомы и влияние на учебный процесс (2–3 предложения).\n"
+            "5. Отвечай строго валидным JSON без markdown-обёрток с ключами: "
+            "title, summary, recommended_action, next_step, severity (critical|high|medium|low), cited_ids."
         )
-
-        # Ограничиваем до 10 репрезентативных обращений для скорости и компактности контекста
-        sample = appeals[:10]
+        sample = appeals[:7]
         lines = [f"- [{a.id}] ({a.date}) {a.text_masked}" for a in sample]
         user_prompt = (
             f"Подразделение: {department}\n"
             f"Категория: {category}\n"
             f"Масштаб: {scope} (всего обращений: {len(appeals)})\n"
-            f"Извлечённая локация: корпус={evidence.matched_building or 'не указан'}, "
+            f"Локация: корпус={evidence.matched_building or 'не указан'}, "
             f"аудитория={evidence.matched_room or 'не указана'}\n"
-            f"Обращения (уже анонимизированы):\n" + "\n".join(lines) + "\n\n"
-            "Верни строго JSON."
+            f"Обращения (очищены от ПДн):\n" + "\n".join(lines) + "\n\nВерни строго JSON."
         )
         return sys_prompt, user_prompt
 
@@ -420,7 +616,6 @@ class LLMService:
     def _parse_and_validate_payload(
         raw_text: str, appeals: list[AppealRecord]
     ) -> LLMCardPayload | None:
-        # Вырезаем JSON даже если модель добавила ```json ... ``` или <think>...</think>
         cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
         m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
         if not m:
@@ -431,7 +626,6 @@ class LLMService:
         except Exception:
             return None
 
-        # Анти-галлюцинационный валидатор ID: оставляем только реально существующие в кластере ID!
         valid_ids = {a.id for a in appeals}
         verified_cited = [cid for cid in payload.cited_ids if cid in valid_ids]
         if not verified_cited:

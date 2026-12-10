@@ -1,5 +1,16 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Cpu, HardDrive, Loader2, PlugZap, Save, ShieldCheck, XCircle } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Cloud,
+  Cpu,
+  HardDrive,
+  Loader2,
+  PlugZap,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react';
 import { api } from '../api';
 import type { LLMProvider, LLMSettingsPublic } from '../types';
 
@@ -12,13 +23,13 @@ const PROVIDERS: {
   {
     id: 'cloud_api',
     title: 'Облачный API (по умолчанию)',
-    desc: 'Любой OpenAI-совместимый API: ClaudeHub, OpenRouter, DeepSeek, ProxyAPI. Можно поменять URL и ключ прямо здесь.',
+    desc: 'Любой OpenAI-совместимый API (ClaudeHub, OpenRouter, DeepSeek). URL, ключ и модель меняются прямо здесь.',
     icon: <Cloud className="h-5 w-5" />,
   },
   {
     id: 'strata_local',
     title: 'Локальная Strata (Qwen4 · ПК)',
-    desc: 'Запасной режим на домашней RTX 3080 Ti (~100 ток/с). Данные не покидают контур вуза (152-ФЗ).',
+    desc: 'Запасной режим на вашей RTX 3080 Ti (~100 ток/с). Данные не покидают контур вуза (152-ФЗ).',
     icon: <Cpu className="h-5 w-5" />,
   },
   {
@@ -30,26 +41,68 @@ const PROVIDERS: {
   {
     id: 'extractive_fallback',
     title: 'Автономный режим без LLM',
-    desc: 'Мгновенная фактологическая сборка карточек из кластеров — 0 галлюцинаций, работает даже без сети.',
+    desc: 'Мгновенная фактологическая сборка карточек из кластеров — 0 галлюцинаций, работает даже без интернета.',
     icon: <ShieldCheck className="h-5 w-5" />,
   },
 ];
 
+const QUICK_CLOUD_MODELS = [
+  'claude-sonnet-5-5',
+  'Qwen-3.8-Max',
+  'claude-haiku-5-5',
+  'deepseek-v4.1-flash',
+  'gpt-6-luna',
+];
+
 export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSaved }) => {
   const [cfg, setCfg] = useState<LLMSettingsPublic | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [cloudKeyInput, setCloudKeyInput] = useState('');
   const [strataKeyInput, setStrataKeyInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [liveModels, setLiveModels] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
-  useEffect(() => {
-    api.getSettings().then(setCfg).catch(() => {});
+  const loadSettings = useCallback(async () => {
+    setLoadErr(null);
+    try {
+      const data = await api.getSettings();
+      setCfg(data);
+    } catch (err) {
+      setLoadErr(
+        err instanceof Error
+          ? err.message
+          : 'Сервер UniPulse не отвечает. Убедитесь, что запущен 1_ЗАПУСТИТЬ_САЙТ.bat.',
+      );
+    }
   }, []);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  if (loadErr) {
+    return (
+      <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center">
+        <div className="text-sm font-bold text-rose-900">Не удалось загрузить настройки ИИ</div>
+        <p className="mt-1 text-xs text-rose-800">{loadErr}</p>
+        <button
+          type="button"
+          onClick={loadSettings}
+          className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-petrol-900 px-4 py-2 text-xs font-semibold text-white"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Повторить загрузку
+        </button>
+      </div>
+    );
+  }
 
   if (!cfg) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
+      <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-10 text-sm text-slate-500">
+        <Loader2 className="h-4 w-4 animate-spin text-mint-600" />
         Загрузка настроек ИИ...
       </div>
     );
@@ -58,6 +111,7 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setTestResult(null);
     try {
       const payload: Partial<LLMSettingsPublic> = {
         provider: cfg.provider,
@@ -77,18 +131,40 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
       setCfg(updated);
       setCloudKeyInput('');
       setStrataKeyInput('');
-      onSaved(`Настройки сохранены. Активный режим ИИ: ${updated.provider}`);
+      onSaved(`Настройки сохранены · Режим: ${updated.provider}`);
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Не удалось сохранить настройки',
+      });
     } finally {
       setSaving(false);
     }
   };
 
-  const handleTest = async () => {
+  const handleTest = async (providerOverride?: LLMProvider) => {
+    const target = providerOverride || cfg.provider;
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await api.testConnection(cfg.provider);
+      // Сначала сохраняем текущие URL/модель, чтобы проверка шла по свежим полям
+      const preSave: Partial<LLMSettingsPublic> = {
+        provider: target,
+        cloud_api_base_url: cfg.cloud_api_base_url,
+        cloud_api_model: cfg.cloud_api_model,
+        strata_api_base_url: cfg.strata_api_base_url,
+        strata_api_model: cfg.strata_api_model,
+      };
+      if (cloudKeyInput.trim()) preSave.cloud_api_key = cloudKeyInput.trim();
+      if (strataKeyInput.trim()) preSave.strata_api_key = strataKeyInput.trim();
+      const updated = await api.updateSettings(preSave);
+      setCfg(updated);
+
+      const res = await api.testConnection(target);
       setTestResult({ ok: res.ok, message: res.message });
+      if (res.models && res.models.length > 0 && target === 'cloud_api') {
+        setLiveModels(res.models);
+      }
     } catch (err) {
       setTestResult({
         ok: false,
@@ -101,26 +177,29 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
 
   return (
     <form onSubmit={handleSave} className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <section className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-bold text-petrol-950">
               Переключатель режима ИИ
             </h2>
             <p className="text-xs text-slate-500">
-              Профиль сборки: <span className="font-mono font-semibold">{cfg.profile}</span> ·
-              Ключи безопасно хранятся на сервере и не отображаются полностью
+              Профиль: <span className="font-mono font-semibold">{cfg.profile}</span> · Секретные ключи маскируются на сервере
             </p>
           </div>
 
           <button
             type="button"
             disabled={testing}
-            onClick={handleTest}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-mint-500/40 bg-mint-50 px-3 py-1.5 text-xs font-semibold text-petrol-900 transition hover:bg-mint-100"
+            onClick={() => handleTest()}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-mint-100 px-3.5 py-1.5 text-xs font-semibold text-petrol-950 transition hover:bg-mint-200 disabled:opacity-50"
           >
-            {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PlugZap className="h-3.5 w-3.5 text-mint-600" />}
-            Проверить соединение
+            {testing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-mint-600" />
+            ) : (
+              <PlugZap className="h-3.5 w-3.5 text-mint-600" />
+            )}
+            Проверить соединение и модели
           </button>
         </div>
 
@@ -132,17 +211,21 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
                 key={p.id}
                 type="button"
                 onClick={() => setCfg({ ...cfg, provider: p.id })}
-                className={`rounded-xl p-3.5 text-left transition ring-1 ${
+                className={`rounded-xl border p-3.5 text-left transition ${
                   active
-                    ? 'bg-petrol-900 text-white ring-petrol-900'
-                    : 'bg-slate-50/80 text-petrol-950 ring-slate-200 hover:bg-mint-50'
+                    ? 'border-petrol-900 bg-petrol-900 text-white'
+                    : 'border-slate-200 bg-slate-50/70 text-petrol-950 hover:border-mint-500/50 hover:bg-mint-50'
                 }`}
               >
                 <div className="flex items-center gap-2">
                   <span className={active ? 'text-mint-200' : 'text-mint-600'}>{p.icon}</span>
                   <span className="text-sm font-bold">{p.title}</span>
                 </div>
-                <p className={`mt-1.5 text-xs leading-relaxed ${active ? 'text-mint-100/85' : 'text-slate-600'}`}>
+                <p
+                  className={`mt-1.5 text-xs leading-relaxed ${
+                    active ? 'text-mint-100/85' : 'text-slate-600'
+                  }`}
+                >
                   {p.desc}
                 </p>
               </button>
@@ -154,8 +237,8 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
           <div
             className={`mt-3 flex items-start gap-2 rounded-xl p-3 text-xs ring-1 ${
               testResult.ok
-                ? 'bg-emerald-50 text-emerald-900 ring-emerald-200'
-                : 'bg-rose-50 text-rose-900 ring-rose-200'
+                ? 'bg-emerald-50 text-emerald-950 ring-emerald-200'
+                : 'bg-rose-50 text-rose-950 ring-rose-200'
             }`}
           >
             {testResult.ok ? (
@@ -170,9 +253,9 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
 
       {/* Параметры Облачного API и Локальной Strata */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+        <section className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
           <h3 className="font-display text-sm font-bold text-petrol-950">
-            1. Облачный API (OpenAI-совместимый)
+            Облачный API (OpenAI-совместимый)
           </h3>
           <Field label="Base URL">
             <input
@@ -182,12 +265,14 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
               className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
             />
           </Field>
-          <Field label={`API-ключ (${cfg.cloud_api_key_set ? `установлен: ${cfg.cloud_api_key}` : 'не задан'})`}>
+          <Field
+            label={`API-ключ (${cfg.cloud_api_key_set ? `установлен: ${cfg.cloud_api_key}` : 'не задан'})`}
+          >
             <input
               type="password"
               value={cloudKeyInput}
               onChange={(e) => setCloudKeyInput(e.target.value)}
-              placeholder="Вставьте новый ключ, чтобы заменить..."
+              placeholder="Вставьте новый ключ, если хотите заменить..."
               className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
             />
           </Field>
@@ -199,11 +284,36 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
               className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
             />
           </Field>
+
+          {/* Быстрый выбор модели кликом */}
+          <div>
+            <div className="text-[11px] font-medium text-slate-500">
+              {liveModels.length > 0
+                ? `Онлайн-модели с API (${liveModels.length}) — нажмите, чтобы выбрать:`
+                : 'Быстрый выбор популярных моделей ClaudeHub:'}
+            </div>
+            <div className="mt-1.5 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+              {(liveModels.length > 0 ? liveModels : QUICK_CLOUD_MODELS).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setCfg({ ...cfg, cloud_api_model: m })}
+                  className={`rounded-lg px-2 py-1 font-mono text-[11px] transition ${
+                    cfg.cloud_api_model === m
+                      ? 'bg-petrol-900 font-semibold text-white'
+                      : 'bg-mint-50 text-petrol-900 hover:bg-mint-100'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
         </section>
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+        <section className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
           <h3 className="font-display text-sm font-bold text-petrol-950">
-            2. Локальная Strata на ПК (запасной №1)
+            Локальная Strata на ПК (запасной №1)
           </h3>
           <Field label="Base URL (если порт изменится после перезагрузки ПК — просто обновите здесь)">
             <input
@@ -213,7 +323,9 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
               className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
             />
           </Field>
-          <Field label={`Ключ Strata (${cfg.strata_api_key_set ? `установлен: ${cfg.strata_api_key}` : 'не задан'})`}>
+          <Field
+            label={`Ключ Strata (${cfg.strata_api_key_set ? `установлен: ${cfg.strata_api_key}` : 'не задан'})`}
+          >
             <input
               type="password"
               value={strataKeyInput}
@@ -230,11 +342,20 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
               className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
             />
           </Field>
+          <button
+            type="button"
+            disabled={testing}
+            onClick={() => handleTest('strata_local')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-petrol-900 hover:bg-mint-50"
+          >
+            <Cpu className="h-3.5 w-3.5 text-mint-600" />
+            Проверить локальную Strata
+          </button>
         </section>
       </div>
 
-      {/* Параметры кластеризации и страховки */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+      {/* Параметры кластеризации и авто-резерва */}
+      <section className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label={`Порог объединения кластеров: ${cfg.cluster_threshold.toFixed(2)}`}>
             <input
@@ -258,8 +379,12 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
               onChange={(e) => setCfg({ ...cfg, embedding_model: e.target.value })}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
             >
-              <option value="sergeyzh/rubert-mini-frida">sergeyzh/rubert-mini-frida (быстрая, 129 МБ)</option>
-              <option value="deepvk/USER-bge-m3">deepvk/USER-bge-m3 (максимальная точность, GPU)</option>
+              <option value="sergeyzh/rubert-mini-frida">
+                sergeyzh/rubert-mini-frida (быстрая, 129 МБ)
+              </option>
+              <option value="deepvk/USER-bge-m3">
+                deepvk/USER-bge-m3 (максимальная точность, GPU)
+              </option>
             </select>
           </Field>
         </div>
@@ -272,7 +397,7 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
             className="h-4 w-4 rounded accent-mint-600"
           />
           <span>
-            Авто-резерв: если облачный API недоступен → автоматически пробовать Strata → затем фактологический режим без LLM
+            Авто-резерв: при сбое облачного API пробовать Strata, затем автономный режим без LLM
           </span>
         </label>
 

@@ -368,9 +368,14 @@ class IncidentClusterer:
             sub = sim_matrix[np.ix_(grp, grp)]
             triu = sub[np.triu_indices(len(grp), k=1)]
             avg_sem = float(np.mean(triu)) if len(triu) else 0.0
-            if len(grp) == 2 and avg_sem < 0.56:
-                continue
-            if avg_sem < 0.42:
+            if len(grp) == 2:
+                r0, r1 = appeals[grp[0]].entities.room, appeals[grp[1]].entities.room
+                same_num_room = bool(r0 and r1 and r0 == r1 and _is_numeric_room(r0))
+                if not same_num_room and avg_sem < 0.66:
+                    continue
+                if same_num_room and avg_sem < 0.54:
+                    continue
+            if avg_sem < 0.44:
                 continue
             clusters.append({"indices": grp, "scope": "local"})
         return clusters

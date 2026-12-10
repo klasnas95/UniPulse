@@ -102,6 +102,22 @@ export interface AnalysisSummary {
   embedding_model_used: string;
 }
 
+export interface BuildingStat {
+  building: string;
+  appeals_count: number;
+  incidents_count: number;
+  critical_count: number;
+  top_incident_id: string | null;
+  top_incident_title: string | null;
+}
+
+export interface DepartmentStat {
+  department: string;
+  appeals_count: number;
+  incidents_count: number;
+  sla_hours: number;
+}
+
 export interface AnalysisResult {
   dataset_name: string;
   created_at: string;
@@ -114,10 +130,24 @@ export interface AnalysisResult {
   };
   summary: AnalysisSummary;
   departments: Department[];
+  building_stats: BuildingStat[];
+  department_stats: DepartmentStat[];
   incidents: IncidentCard[];
   singletons: AppealRecord[];
   appeals: AppealRecord[];
   pulse: PulsePoint[];
+}
+
+export interface AnalystChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AnalystChatResponse {
+  answer: string;
+  cited_incident_ids: string[];
+  provider_used: string;
+  latency_ms: number;
 }
 
 export interface StressTestResult {

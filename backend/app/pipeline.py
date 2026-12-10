@@ -19,7 +19,9 @@ from .models import (
     AnalysisMetricsSummary,
     AnalysisResult,
     AppealRecord,
+    BuildingStat,
     Department,
+    DepartmentStat,
     IncidentCard,
     LiveAppealInput,
     PulsePoint,
@@ -166,8 +168,10 @@ class UniPulsePipeline:
 
         singletons = [a for a in appeals if a.incident_id is None]
 
-        # 5. Расчёт «Пульса университета» (ЭКГ-лента с детекцией аномальных всплесков)
+        # 5. Расчёт «Пульса университета» + матрицы корпусов и загрузки служб
         pulse = compute_pulse(appeals, incidents)
+        building_stats = compute_building_stats(appeals, incidents)
+        department_stats = compute_department_stats(appeals, incidents, departments)
 
         elapsed = round(max(0.01, time.perf_counter() - t0), 2)
         manual_minutes = round((len(appeals) * MANUAL_SECONDS_PER_APPEAL) / 60.0, 1)
@@ -199,6 +203,8 @@ class UniPulsePipeline:
             csv_meta=csv_meta or {},
             summary=summary,
             departments=departments,
+            building_stats=building_stats,
+            department_stats=department_stats,
             incidents=incidents,
             singletons=singletons,
             appeals=appeals,
@@ -362,6 +368,8 @@ class UniPulsePipeline:
 
         result.incidents.sort(key=lambda c: (c.priority_score, c.appeals_count), reverse=True)
         result.pulse = compute_pulse(result.appeals, result.incidents)
+        result.building_stats = compute_building_stats(result.appeals, result.incidents)
+        result.department_stats = compute_department_stats(result.appeals, result.incidents, result.departments)
 
         s = result.summary
         s.total_appeals = len(result.appeals)
@@ -439,3 +447,60 @@ def compute_pulse(
             )
         )
     return points
+
+
+def compute_building_stats(
+    appeals: list[AppealRecord], incidents: list[IncidentCard]
+) -> list[BuildingStat]:
+    """Считает карту очагов по корпусам и общежитиям ЧГУ."""
+    app_by_b: Counter[str] = Counter()
+    for a in appeals:
+        label = a.entities.building or "Весь вуз / не указан"
+        app_by_b[label] += 1
+
+    inc_by_b: dict[str, list[IncidentCard]] = defaultdict(list)
+    for c in incidents:
+        label = c.building or "Весь вуз / не указан"
+        inc_by_b[label].append(c)
+
+    all_buildings = set(app_by_b.keys()) | set(inc_by_b.keys())
+    stats: list[BuildingStat] = []
+    for b in all_buildings:
+        b_incs = sorted(inc_by_b.get(b, []), key=lambda x: x.priority_score, reverse=True)
+        top = b_incs[0] if b_incs else None
+        stats.append(
+            BuildingStat(
+                building=b,
+                appeals_count=app_by_b.get(b, 0),
+                incidents_count=len(b_incs),
+                critical_count=sum(1 for x in b_incs if x.severity in {"critical", "high"}),
+                top_incident_id=top.incident_id if top else None,
+                top_incident_title=top.title if top else None,
+            )
+        )
+    stats.sort(key=lambda x: (x.critical_count, x.appeals_count), reverse=True)
+    return stats
+
+
+def compute_department_stats(
+    appeals: list[AppealRecord],
+    incidents: list[IncidentCard],
+    departments: list[Department],
+) -> list[DepartmentStat]:
+    """Считает нагрузку обращений и проблем на каждое подразделение."""
+    sla_map = {d.name: d.sla_hours for d in departments}
+    app_cnt = Counter(a.department for a in appeals)
+    inc_cnt = Counter(c.department for c in incidents)
+    names = list(dict.fromkeys([d.name for d in departments] + list(app_cnt.keys())))
+    out = [
+        DepartmentStat(
+            department=name,
+            appeals_count=app_cnt.get(name, 0),
+            incidents_count=inc_cnt.get(name, 0),
+            sla_hours=sla_map.get(name, 24),
+        )
+        for name in names
+        if app_cnt.get(name, 0) > 0 or inc_cnt.get(name, 0) > 0
+    ]
+    out.sort(key=lambda x: x.appeals_count, reverse=True)
+    return out
