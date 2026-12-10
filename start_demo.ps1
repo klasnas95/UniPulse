@@ -47,20 +47,18 @@ $apiProc = Start-Process -FilePath $Uvicorn `
 
 Start-Sleep -Seconds 3
 
-# 3. Поднимаем публичный HTTPS-туннель (free.pinggy.io через встроенный SSH — 60 мин, без Kaspersky)
+# 3. Поднимаем публичный HTTPS-туннель (приоритет: российский CloudPub bin\clo.exe — без VPN и без X-Frame-Options!)
 $publicUrl = "http://localhost:$Port"
 $tunnelProc = $null
 
 if (-not $NoTunnel) {
-    $ssh = Get-Command ssh -ErrorAction SilentlyContinue
-    if ($null -eq $ssh) {
-        Write-Host "[INFO] ssh не найден — сайт будет доступен локально." -ForegroundColor DarkYellow
-    } else {
-        Write-Host "[2/3] Поднятие публичного HTTPS-туннеля (free.pinggy.io, до 60 мин)..." -ForegroundColor Yellow
-        $tLog = Join-Path $PSScriptRoot "pinggy.log"
+    $cloExe = Join-Path $PSScriptRoot "bin\clo.exe"
+    if (Test-Path $cloExe) {
+        Write-Host "[2/3] Поднятие российского HTTPS-туннеля (CloudPub — работает в РФ и Telegram Mini App)..." -ForegroundColor Yellow
+        $tLog = Join-Path $PSScriptRoot "cloudpub.log"
         if (Test-Path $tLog) { Remove-Item $tLog -Force }
-        $tunnelProc = Start-Process -FilePath $ssh.Source `
-            -ArgumentList "-p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:127.0.0.1:$Port free.pinggy.io" `
+        $tunnelProc = Start-Process -FilePath $cloExe `
+            -ArgumentList "publish http $Port -n unipulse" `
             -WorkingDirectory $PSScriptRoot `
             -RedirectStandardOutput $tLog `
             -PassThru -WindowStyle Hidden
@@ -69,17 +67,43 @@ if (-not $NoTunnel) {
             Start-Sleep -Seconds 1
             if (Test-Path $tLog) {
                 $content = Get-Content $tLog -Raw -ErrorAction SilentlyContinue
-                if ($content -match "https://[a-zA-Z0-9\-]+\.free\.pinggy\.net") {
+                if ($content -match "https://[a-zA-Z0-9\-]+\.cloudpub\.ru") {
                     $publicUrl = $Matches[0]
                     break
                 }
             }
         }
         Write-Host "[OK] ПУБЛИЧНАЯ ССЫЛКА ДЛЯ ТЕЛЕФОНА: $publicUrl" -ForegroundColor Green
-
-        # Генерируем QR-код для быстрого открытия на телефоне / показа жюри
         & $Python -c "import qrcode; img = qrcode.make('$publicUrl'); img.save(r'docs\demo_qr.png')"
         Write-Host "[OK] QR-код сохранён в docs\demo_qr.png" -ForegroundColor Green
+    } else {
+        $ssh = Get-Command ssh -ErrorAction SilentlyContinue
+        if ($null -eq $ssh) {
+            Write-Host "[INFO] ssh и bin\clo.exe не найдены — сайт будет доступен локально." -ForegroundColor DarkYellow
+        } else {
+            Write-Host "[2/3] Поднятие публичного HTTPS-туннеля (free.pinggy.io, до 60 мин)..." -ForegroundColor Yellow
+            $tLog = Join-Path $PSScriptRoot "pinggy.log"
+            if (Test-Path $tLog) { Remove-Item $tLog -Force }
+            $tunnelProc = Start-Process -FilePath $ssh.Source `
+                -ArgumentList "-p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:127.0.0.1:$Port free.pinggy.io" `
+                -WorkingDirectory $PSScriptRoot `
+                -RedirectStandardOutput $tLog `
+                -PassThru -WindowStyle Hidden
+
+            for ($i = 0; $i -lt 25; $i++) {
+                Start-Sleep -Seconds 1
+                if (Test-Path $tLog) {
+                    $content = Get-Content $tLog -Raw -ErrorAction SilentlyContinue
+                    if ($content -match "https://[a-zA-Z0-9\-]+\.free\.pinggy\.net") {
+                        $publicUrl = $Matches[0]
+                        break
+                    }
+                }
+            }
+            Write-Host "[OK] ПУБЛИЧНАЯ ССЫЛКА ДЛЯ ТЕЛЕФОНА: $publicUrl" -ForegroundColor Green
+            & $Python -c "import qrcode; img = qrcode.make('$publicUrl'); img.save(r'docs\demo_qr.png')"
+            Write-Host "[OK] QR-код сохранён в docs\demo_qr.png" -ForegroundColor Green
+        }
     }
 }
 

@@ -16,6 +16,7 @@ frontend/.vite/
 *.tsbuildinfo
 
 # Local caches & large model files
+bin/
 models_cache/
 *.gguf
 *.bin

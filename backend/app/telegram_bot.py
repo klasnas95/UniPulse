@@ -319,22 +319,28 @@ async def main() -> None:
         logger.error("TELEGRAM_BOT_TOKEN не задан в .env — бот не запущен.")
         sys.exit(1)
 
-    bot = Bot(token=token)
-    if PUBLIC_APP_URL.startswith("https://"):
-        try:
-            await bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(
-                    text="UniPulse",
-                    web_app=WebAppInfo(url=_miniapp_url("/miniapp")),
-                )
-            )
-            logger.info("Set Telegram WebApp Menu Button -> %s", _miniapp_url("/miniapp"))
-        except Exception as exc:
-            logger.warning("Could not set WebApp menu button: %s", exc)
     dp = Dispatcher()
     dp.include_router(router)
-    logger.info("UniPulse Telegram bot started (API=%s, MINIAPP=%s)", API_INTERNAL_URL, _miniapp_url("/miniapp"))
-    await dp.start_polling(bot)
+    logger.info("UniPulse Telegram bot starting (API=%s, MINIAPP=%s)", API_INTERNAL_URL, _miniapp_url("/miniapp"))
+
+    while True:
+        bot = Bot(token=token)
+        try:
+            if PUBLIC_APP_URL.startswith("https://"):
+                await bot.set_chat_menu_button(
+                    menu_button=MenuButtonWebApp(
+                        text="UniPulse",
+                        web_app=WebAppInfo(url=_miniapp_url("/miniapp")),
+                    )
+                )
+                logger.info("Set Telegram WebApp Menu Button -> %s", _miniapp_url("/miniapp"))
+            await dp.start_polling(bot)
+            break
+        except Exception as exc:
+            logger.warning("Telegram connection error (%s). Retrying in 5s...", exc)
+            await asyncio.sleep(5)
+        finally:
+            await bot.session.close()
 
 
 if __name__ == "__main__":
