@@ -30,6 +30,7 @@ class ExtractedEntities(BaseModel):
     floor: int | None = None
     pair_number: int | None = None
     services: list[str] = Field(default_factory=list)
+    causal_domains: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
 
 
@@ -58,6 +59,7 @@ class ClusterEvidence(BaseModel):
     date_span_days: int = 0
     shared_services: list[str] = Field(default_factory=list)
     shared_terms: list[str] = Field(default_factory=list)
+    causal_link_ru: str = ""
     explanation_ru: str = ""
 
 

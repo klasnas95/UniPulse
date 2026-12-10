@@ -13,7 +13,7 @@ from .classifier import DepartmentClassifier
 from .clusterer import IncidentClusterer, _days_apart
 from .config import LLMSettings
 from .embedder import EmbeddingService
-from .entity_extractor import extract_entities
+from .entity_extractor import SERVICE_TO_CAUSAL_DOMAIN, extract_entities
 from .llm_service import LLMService, build_extractive_card
 from .models import (
     AnalysisMetricsSummary,
@@ -253,7 +253,14 @@ class UniPulsePipeline:
 
             for idx, card in enumerate(result.incidents):
                 sim = float(sims[idx])
-                if card.department != appeal.department and sim < 0.72:
+                card_svcs = set(card.evidence.shared_services)
+                app_svcs = set(appeal.entities.services)
+                card_causal = _services_to_causal(card_svcs)
+                app_causal = set(appeal.entities.causal_domains)
+                shared_causal = card_causal & app_causal
+                same_room = bool(card.room and appeal.entities.room and card.room == appeal.entities.room)
+
+                if card.department != appeal.department and sim < 0.72 and not (same_room and shared_causal):
                     continue
                 # Проверка конфликта аудиторий для локальных инцидентов
                 if card.scope == "local":
@@ -266,15 +273,18 @@ class UniPulsePipeline:
                         continue
 
                 bonus = 0.0
-                if card.room and appeal.entities.room and card.room == appeal.entities.room:
-                    bonus += 0.18
+                if same_room:
+                    bonus += 0.20
                 if card.building and appeal.entities.building and card.building == appeal.entities.building:
                     bonus += 0.08
-                if set(card.evidence.shared_services) & set(appeal.entities.services):
+                if card_svcs & app_svcs:
                     bonus += 0.10
+                if shared_causal:
+                    # Причинно-следственная связка (например «нет интернета» ↔ «не открывается сайт»)
+                    bonus += 0.22 if same_room else 0.08
 
                 total_score = sim + bonus
-                if total_score >= 0.58 and total_score > best_score:
+                if total_score >= 0.56 and total_score > best_score:
                     best_score = total_score
                     matched_card = card
 
@@ -341,7 +351,9 @@ class UniPulsePipeline:
         best_idx = -1
         best_sim = 0.0
         for i, s in enumerate(singletons):
-            if s.department != appeal.department:
+            same_room = bool(s.entities.room and appeal.entities.room and s.entities.room == appeal.entities.room)
+            shared_causal = bool(set(s.entities.causal_domains) & set(appeal.entities.causal_domains))
+            if s.department != appeal.department and not (same_room and shared_causal):
                 continue
             if s.entities.room and appeal.entities.room and s.entities.room != appeal.entities.room:
                 continue
@@ -350,9 +362,11 @@ class UniPulsePipeline:
             if _days_apart(s.date, appeal.date) > self.settings.time_window_days:
                 continue
             score = float(sims[i])
-            if s.entities.room and appeal.entities.room and s.entities.room == appeal.entities.room:
-                score += 0.14
-            if score >= 0.64 and score > best_sim:
+            if same_room:
+                score += 0.16
+            if shared_causal and same_room:
+                score += 0.22
+            if score >= 0.62 and score > best_sim:
                 best_sim = score
                 best_idx = i
         return singletons[best_idx] if best_idx >= 0 else None
@@ -407,6 +421,10 @@ class UniPulsePipeline:
             ),
             departments=departments,
         )
+
+
+def _services_to_causal(services: set[str]) -> set[str]:
+    return {SERVICE_TO_CAUSAL_DOMAIN[s] for s in services if s in SERVICE_TO_CAUSAL_DOMAIN}
 
 
 def compute_pulse(

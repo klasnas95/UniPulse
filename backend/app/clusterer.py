@@ -292,58 +292,67 @@ class IncidentClusterer:
                 aj = appeals[j]
                 bj, rj = aj.entities.building, aj.entities.room
                 svc_j = set(aj.entities.services)
+                dom_i = set(ai.entities.causal_domains)
+                dom_j = set(aj.entities.causal_domains)
+                shared_causal = dom_i & dom_j
+                same_room = bool(ri and rj and ri == rj)
+                same_building = bool(bi and bj and bi == bj)
+                no_loc_conflict = (not ri or not rj or ri == rj) and (not bi or not bj or bi == bj)
+                gap = _days_apart(ai.date, aj.date)
 
                 sem = float(sim_matrix[i, j])
                 d = 1.0 - sem
 
-                # 1. Разные подразделения → сильный штраф (не склеивать несвязанные домены)
+                # 1. Разные подразделения → штраф (ИСКЛЮЧЕНИЕ: единая причинная связь в одной аудитории,
+                #    например «выбило свет (АХЧ)» → «не включаются ПК/проектор (ИТ)» в той же комнате!)
                 if ai.department != aj.department:
-                    d += 0.55
+                    if same_room and shared_causal and gap <= 3:
+                        d += 0.05
+                    else:
+                        d += 0.55
 
                 # 2. Проверка конфликта / совпадения аудиторий
                 if ri and rj:
-                    if ri == rj:
-                        # Одно и то же помещение + один корпус (или один из корпусов пропущен)
-                        if not bi or not bj or bi == bj:
+                    if same_room:
+                        if not bi or not bj or same_building:
                             d -= 0.16 if _is_numeric_room(ri) else 0.10
                     else:
                         # Разные известные аудитории → жёсткая защита от ложных склеек!
                         d += 0.85
                 elif (ri and not rj) or (rj and not ri):
-                    # У одного обращения аудитория указана, у другого пропущена:
-                    # разрешаем сближение только при сильном совпадении смысла и отсутствии конфликта корпусов
                     d += 0.06
 
                 # 3. Проверка конфликта / совпадения корпусов
                 if bi and bj:
-                    if bi != bj:
+                    if not same_building:
                         d += 0.78
                     else:
                         d -= 0.04
                 elif (bi and not bj) or (bj and not bi):
-                    # Если корпуса нет у одного из двух, но аудитории совпали — не штрафуем (восстановленная связь!)
-                    if not (ri and rj and ri == rj):
+                    if not same_room:
                         d += 0.06
 
                 # 4. Проверка разрыва по времени
-                gap = _days_apart(ai.date, aj.date)
                 if gap > self.time_window_days:
                     d += min(0.75, 0.25 + 0.08 * (gap - self.time_window_days))
-                elif gap <= 2 and ri and rj and ri == rj:
+                elif gap <= 2 and same_room:
                     d -= 0.04
 
-                # 5. Совпадение / конфликт извлечённых сервисов
-                if svc_i and svc_j:
+                # 5. Совпадение сервисов И причинно-следственных доменов (причина ↔ следствие!)
+                if shared_causal and no_loc_conflict and gap <= self.time_window_days:
+                    if same_room:
+                        # Например: «нет интернета в 305» + «не открывается сайт/гугл/UComplex в 305»
+                        # или «пропал свет в 114» + «не включаются ПК в 114»
+                        d -= 0.22
+                    elif same_building and (svc_i & svc_j):
+                        d -= 0.10
+                    elif svc_i and svc_j and (svc_i != svc_j) and (ri is None and rj is None):
+                        d -= 0.08
+                elif svc_i and svc_j:
                     if svc_i & svc_j:
                         d -= 0.07
                     else:
-                        # Разные явно названные сервисы (например, «Проектор» vs «Wi-Fi» в ИТ)
-                        # Исключение: «UComplex / ЭИОС» + «Интернет / Сеть» в одной аудитории = один сетевой инцидент!
-                        net_pair = {"UComplex / ЭИОС", "Интернет / Сеть", "Wi-Fi"}
-                        if (svc_i & net_pair) and (svc_j & net_pair) and ri and rj and ri == rj:
-                            d -= 0.10
-                        else:
-                            d += 0.28
+                        d += 0.28
 
                 d = float(np.clip(d, 0.0, 2.0))
                 dist[a_i, a_j] = d
@@ -365,17 +374,26 @@ class IncidentClusterer:
             if len(grp) < self.min_cluster_size:
                 continue
             # Финальная проверка качества кластера: не держим кластер из 2 случайных далеких фраз
+            # (но разрешаем причинно-следственную пару в одной аудитории, например «нет интернета» + «не открывается сайт»!)
             sub = sim_matrix[np.ix_(grp, grp)]
             triu = sub[np.triu_indices(len(grp), k=1)]
             avg_sem = float(np.mean(triu)) if len(triu) else 0.0
             if len(grp) == 2:
                 r0, r1 = appeals[grp[0]].entities.room, appeals[grp[1]].entities.room
                 same_num_room = bool(r0 and r1 and r0 == r1 and _is_numeric_room(r0))
-                if not same_num_room and avg_sem < 0.66:
+                shared_causal = bool(
+                    set(appeals[grp[0]].entities.causal_domains)
+                    & set(appeals[grp[1]].entities.causal_domains)
+                )
+                if same_num_room and shared_causal:
+                    if avg_sem < 0.36:
+                        continue
+                elif same_num_room:
+                    if avg_sem < 0.54:
+                        continue
+                elif avg_sem < 0.66:
                     continue
-                if same_num_room and avg_sem < 0.54:
-                    continue
-            if avg_sem < 0.44:
+            if avg_sem < 0.38:
                 continue
             clusters.append({"indices": grp, "scope": "local"})
         return clusters
@@ -439,6 +457,30 @@ class IncidentClusterer:
         if shared_services:
             parts.append(f"общие объекты: {', '.join(shared_services[:3])}")
 
+        all_services = {s for a in appeals for s in a.entities.services}
+        causal_link_ru = ""
+        if (all_services & {"Интернет / Сеть", "Wi-Fi"}) and (
+            all_services & {"Веб-ресурсы / Сайт", "UComplex / ЭИОС"}
+        ):
+            loc_lbl = f" в ауд. {matched_room}" if matched_room else (f" ({matched_building})" if matched_building else "")
+            causal_link_ru = (
+                f"Причинно-следственная гипотеза: недоступность сайтов или UComplex{loc_lbl} "
+                f"вероятно вызвана отсутствием интернета/сети в той же локации."
+            )
+        elif ("Электричество / Свет" in all_services) and (all_services & {"Компьютеры", "Проектор"}):
+            loc_lbl = f" в ауд. {matched_room}" if matched_room else ""
+            causal_link_ru = (
+                f"Причинно-следственная гипотеза: отказ компьютеров/проектора{loc_lbl} "
+                f"вероятно вызван отключением электропитания в той же аудитории."
+            )
+        elif ("Протечка / Кровля" in all_services) and ("Электричество / Свет" in all_services):
+            causal_link_ru = (
+                "Причинно-следственная гипотеза: перебои освещения вероятно вызваны протечкой потолка (риск короткого замыкания)."
+            )
+
+        if causal_link_ru:
+            parts.append(causal_link_ru.rstrip("."))
+
         return ClusterEvidence(
             avg_semantic_similarity=round(avg_sem, 3),
             min_semantic_similarity=round(min_sem, 3),
@@ -448,5 +490,6 @@ class IncidentClusterer:
             date_span_days=span_days,
             shared_services=shared_services,
             shared_terms=shared_terms,
+            causal_link_ru=causal_link_ru,
             explanation_ru="; ".join(parts) + ".",
         )

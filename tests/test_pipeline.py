@@ -125,3 +125,33 @@ def test_live_intake_and_exports_work_end_to_end() -> None:
     assert len(csv_bytes) > 500
     assert len(json_bytes) > 1000
     assert pdf_bytes.startswith(b"%PDF")
+
+
+def test_causal_clustering_links_no_internet_with_site_not_opening() -> None:
+    """Проверяет причинную связку: «нет интернета» + «не открывается сайт» в одной аудитории."""
+    settings = LLMSettings(provider="extractive_fallback", pii_ner_model="")
+    pipeline = UniPulsePipeline(settings)
+    depts = load_departments_csv(DATA_DIR / "departments.csv")
+
+    records = [
+        {"id": "C-1", "date": "2026-12-10", "text": "В 509 аудитории Корпуса 2 пропал интернет", "building": "Корпус 2", "room": "509"},
+        {"id": "C-2", "date": "2026-12-10", "text": "В кабинете 509 второго корпуса не открывается сайт Google и онлайн-тест", "building": "", "room": ""},
+        {"id": "C-3", "date": "2026-12-10", "text": "В 204 аудитории Корпуса 1 не открывается сайт вуза", "building": "Корпус 1", "room": "204"},
+        {"id": "P-1", "date": "2026-12-10", "text": "В 114 аудитории выбило электричество и нет питания в розетках", "building": "Корпус 3", "room": "114"},
+        {"id": "P-2", "date": "2026-12-10", "text": "В 114 кабинете третьего корпуса не включаются компьютеры", "building": "", "room": ""},
+    ]
+    res = pipeline.analyze(records, depts, "causal_test.csv", use_llm=False, use_ner=False)
+
+    # C-1 и C-2 обязаны объединиться (одна аудитория 509 + причинная связь интернет → сайт),
+    # а C-3 (другая аудитория 204!) НЕ должен попасть к ним!
+    inc_509 = next((c for c in res.incidents if "C-1" in c.appeal_ids), None)
+    assert inc_509 is not None
+    assert "C-2" in inc_509.appeal_ids
+    assert "C-3" not in inc_509.appeal_ids
+    assert "Причинно-следственная гипотеза" in inc_509.evidence.causal_link_ru
+
+    # P-1 (электричество АХЧ) и P-2 (не включаются ПК ИТ) в той же ауд. 114 тоже должны связаться!
+    inc_114 = next((c for c in res.incidents if "P-1" in c.appeal_ids), None)
+    assert inc_114 is not None
+    assert "P-2" in inc_114.appeal_ids
+    assert "электропитания" in inc_114.evidence.causal_link_ru

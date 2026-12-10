@@ -192,6 +192,11 @@ export const IncidentInspector: React.FC<Props> = ({
           <p className="mt-1.5 text-xs leading-relaxed text-ink-700">
             {card.evidence.explanation_ru}
           </p>
+          {card.evidence.causal_link_ru && (
+            <p className="mt-2 border-t border-paper-200 pt-2 text-xs font-medium leading-relaxed text-signal-600">
+              {card.evidence.causal_link_ru}
+            </p>
+          )}
           <div className="mt-2 font-mono text-[11px] text-ink-400">
             {card.generation_mode}
             {card.hallucination_check_passed ? ' · ID проверены' : ''}

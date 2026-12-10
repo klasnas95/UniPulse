@@ -47,7 +47,7 @@ $apiProc = Start-Process -FilePath $Uvicorn `
 
 Start-Sleep -Seconds 3
 
-# 3. Поднимаем публичный HTTPS-туннель (localhost.run через встроенный SSH — работает с телефона из любой сети)
+# 3. Поднимаем публичный HTTPS-туннель (serveo.net через встроенный SSH — быстро, без троттлинга и Kaspersky)
 $publicUrl = "http://localhost:$Port"
 $tunnelProc = $null
 
@@ -56,11 +56,11 @@ if (-not $NoTunnel) {
     if ($null -eq $ssh) {
         Write-Host "[INFO] ssh не найден — сайт будет доступен локально." -ForegroundColor DarkYellow
     } else {
-        Write-Host "[2/3] Поднятие публичного HTTPS-туннеля (localhost.run)..." -ForegroundColor Yellow
-        $tLog = Join-Path $PSScriptRoot "tunnel.log"
+        Write-Host "[2/3] Поднятие публичного HTTPS-туннеля (serveo.net)..." -ForegroundColor Yellow
+        $tLog = Join-Path $PSScriptRoot "serveo.log"
         if (Test-Path $tLog) { Remove-Item $tLog -Force }
         $tunnelProc = Start-Process -FilePath $ssh.Source `
-            -ArgumentList "-o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:127.0.0.1:$Port nokey@localhost.run" `
+            -ArgumentList "-o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:127.0.0.1:$Port serveo.net" `
             -WorkingDirectory $PSScriptRoot `
             -RedirectStandardOutput $tLog `
             -PassThru -WindowStyle Hidden
@@ -69,7 +69,7 @@ if (-not $NoTunnel) {
             Start-Sleep -Seconds 1
             if (Test-Path $tLog) {
                 $content = Get-Content $tLog -Raw -ErrorAction SilentlyContinue
-                if ($content -match "https://[a-zA-Z0-9\-]+\.(?:lhr\.life|app\.lhr\.life)") {
+                if ($content -match "https://[a-zA-Z0-9\-]+\.serveousercontent\.com") {
                     $publicUrl = $Matches[0]
                     break
                 }

@@ -44,6 +44,7 @@ export interface ClusterEvidence {
   date_span_days: number;
   shared_services: string[];
   shared_terms: string[];
+  causal_link_ru?: string;
   explanation_ru: string;
 }
 
