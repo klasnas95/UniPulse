@@ -1,4 +1,4 @@
-"""Telegram-бот UniPulse (aiogram 3): ИИ-Аналитик (ответы на вопросы), живой приём обращений, Mini App и /report PDF."""
+"""Telegram-бот UniPulse (aiogram 3): живая ИИ-поддержка ЧГУ, приём сбоев и выделенное Mini App (/miniapp)."""
 
 from __future__ import annotations
 
@@ -35,20 +35,17 @@ PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "http://localhost:8000").rstrip("/"
 
 router = Router()
 
-# Простая история чата на пользователя (для контекстного диалога с ИИ-Аналитиком)
+# История диалога на пользователя (для контекстной ИИ-поддержки)
 USER_CHAT_HISTORY: dict[int, list[dict[str, str]]] = {}
-# Явный режим пользователя: auto | ask | appeal
-USER_MODE: dict[int, str] = {}
-
-QUESTION_PATTERNS = re.compile(
-    r"(?i)(?:^\s*(?:что|где|какие|какой|какая|сколько|почему|зачем|когда|кто|есть\s+ли|покажи|расскажи|подскажи|назови|перечисли|сводк|анализ|статус|объясни)\b|"
-    r"\b(?:что\s+и\s+где|что\s+не\s+так|что\s+случилось|что\s+сломалось|какая\s+ситуация|самое\s+срочное|итоги|проблемы\s+в\s+корпусе)\b|\?\s*$)"
-)
 
 DEMO_EXAMPLES = {
-    "demo_causal_305": "На четвёртой паре в кабинете 305 не открывается сайт университета и Google! Мой тел +7 928 555-01-23",
+    "demo_causal_305": "На четвёртой паре в кабинете 305 не открывается сайт Google и онлайн-тест! Мой тел +7 928 555-01-23",
     "demo_heat": "В 412 аудитории Главного корпуса батареи совсем ледяные, студенты сидят в куртках",
 }
+
+
+def _miniapp_url(path: str = "/miniapp") -> str:
+    return f"{PUBLIC_APP_URL}{path}"
 
 
 def _main_keyboard() -> InlineKeyboardMarkup:
@@ -56,25 +53,20 @@ def _main_keyboard() -> InlineKeyboardMarkup:
     if PUBLIC_APP_URL.startswith("https://"):
         rows.append([
             InlineKeyboardButton(
-                text="📊 Открыть UniPulse (Mini App)",
-                web_app=WebAppInfo(url=PUBLIC_APP_URL),
+                text="📱 Открыть приложение UniPulse",
+                web_app=WebAppInfo(url=_miniapp_url("/miniapp")),
             )
         ])
         rows.append([
             InlineKeyboardButton(
-                text="🤖 Открыть ИИ-Аналитика (Mini App)",
-                web_app=WebAppInfo(url=f"{PUBLIC_APP_URL}/?tab=analyst"),
+                text="🌐 Дашборд аналитика (сайт)",
+                url=PUBLIC_APP_URL,
             )
         ])
-        rows.append([InlineKeyboardButton(text="🌐 Открыть сайт в браузере", url=PUBLIC_APP_URL)])
-    rows.append([InlineKeyboardButton(text="💬 Спросить ИИ в чате: что и где не так?", callback_data="ask_overview")])
-    rows.append([InlineKeyboardButton(text="⚡ Тест связи: не открывается сайт в ауд. 305", callback_data="demo_causal_305")])
-    rows.append([InlineKeyboardButton(text="📄 Скачать PDF-отчёт (/report)", callback_data="get_report")])
+    rows.append([InlineKeyboardButton(text="🤖 Спросить ИИ: что и где не так?", callback_data="ask_overview")])
+    rows.append([InlineKeyboardButton(text="⚡ Тест сбоя: не открывается сайт в 305", callback_data="demo_causal_305")])
+    rows.append([InlineKeyboardButton(text="📄 PDF-отчёт (/report)", callback_data="get_report")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def _is_question(text: str) -> bool:
-    return bool(QUESTION_PATTERNS.search(text.strip()))
 
 
 def _format_markdown_to_html(text: str) -> str:
@@ -83,24 +75,29 @@ def _format_markdown_to_html(text: str) -> str:
     return escaped
 
 
-async def _ask_ai_analyst(user_id: int, question: str) -> dict:
+async def _call_support_ai(user_id: int, text: str, user_name: str | None = None) -> dict:
     history = USER_CHAT_HISTORY.get(user_id, [])[-6:]
     async with httpx.AsyncClient(timeout=70.0) as client:
         resp = await client.post(
-            f"{API_INTERNAL_URL}/api/analyst/chat",
-            json={"question": question, "history": history},
+            f"{API_INTERNAL_URL}/api/bot/support",
+            json={
+                "message": text,
+                "history": history,
+                "channel": "telegram",
+                "user_name": user_name,
+            },
         )
         resp.raise_for_status()
         data = resp.json()
 
     hist = USER_CHAT_HISTORY.setdefault(user_id, [])
-    hist.append({"role": "user", "content": question})
-    hist.append({"role": "assistant", "content": data.get("answer", "")})
+    hist.append({"role": "user", "content": text})
+    hist.append({"role": "assistant", "content": data.get("reply", "")})
     USER_CHAT_HISTORY[user_id] = hist[-8:]
     return data
 
 
-async def _submit_appeal_to_api(text: str) -> dict:
+async def _submit_forced_appeal(text: str) -> dict:
     async with httpx.AsyncClient(timeout=25.0) as client:
         resp = await client.post(
             f"{API_INTERNAL_URL}/api/appeals/live",
@@ -110,64 +107,64 @@ async def _submit_appeal_to_api(text: str) -> dict:
         return resp.json()
 
 
-def _format_intake_reply(data: dict) -> str:
+def _format_support_reply(data: dict) -> str:
+    parts = [_format_markdown_to_html(data.get("reply", ""))]
+
+    if data.get("intent") == "incident_report":
+        inc = data.get("matched_incident")
+        appeal_id = data.get("created_appeal_id") or ""
+        pii_cnt = int(data.get("pii_redacted_count") or 0)
+
+        meta_lines = [f"\n✅ <b>Зафиксировано в системе ({html.escape(appeal_id)})</b>"]
+        if pii_cnt > 0:
+            meta_lines.append(f"🛡️ <b>Щит ПДн:</b> автоматически скрыто {pii_cnt} перс. данных")
+        if inc:
+            meta_lines.append(
+                f"📌 <b>Карточка [{html.escape(inc['incident_id'])}]:</b> {html.escape(inc['title'])} "
+                f"(<b>{inc['appeals_count']}</b> обращ. → {html.escape(inc['department'])})"
+            )
+            causal = inc.get("evidence", {}).get("causal_link_ru")
+            if causal:
+                meta_lines.append(f"🧠 <i>{html.escape(causal)}</i>")
+            meta_lines.append("⬆️ <i>Поднято наверх живой ленты на сайте UniPulse.</i>")
+        parts.append("\n".join(meta_lines))
+
+    return "\n".join(parts)[:4000]
+
+
+def _format_forced_intake_reply(data: dict) -> str:
     appeal = data["appeal"]
     inc = data.get("matched_incident")
-    created = data.get("created_new_incident", False)
     pii_cnt = appeal.get("pii_count", 0)
-    conf_pct = int(round(appeal.get("classification_confidence", 0.0) * 100))
-
     lines = [
-        f"✅ <b>Обращение принято ({html.escape(appeal['id'])})</b>",
-        f"🏢 <b>Подразделение:</b> {html.escape(appeal['department'])} ({conf_pct}%)",
+        f"✅ <b>Сообщение о сбое принято ({html.escape(appeal['id'])})</b>",
+        f"🏢 <b>Служба:</b> {html.escape(appeal['department'])}",
     ]
-
-    loc_bits = []
-    ent = appeal.get("entities", {})
-    if ent.get("building"):
-        loc_bits.append(ent["building"])
-    if ent.get("room"):
-        loc_bits.append(f"ауд. {ent['room']}")
-    if loc_bits:
-        lines.append(f"📍 <b>Локация:</b> {html.escape(', '.join(loc_bits))}")
-
     if pii_cnt > 0:
-        lines.append(f"🛡️ <b>Щит ПДн:</b> автоматически скрыто {pii_cnt} перс. данных до анализа")
-
+        lines.append(f"🛡️ <b>Щит ПДн:</b> скрыто {pii_cnt} перс. данных до анализа")
     if inc:
-        if created:
-            lines.append(
-                f"\n🆕 <b>Сформирован новый инцидент [{html.escape(inc['incident_id'])}]:</b>\n"
-                f"«{html.escape(inc['title'])}» ({inc['appeals_count']} обращ.)"
-            )
-        else:
-            lines.append(
-                f"\n🔗 <b>Привязано к инциденту [{html.escape(inc['incident_id'])}]:</b>\n"
-                f"«{html.escape(inc['title'])}» — теперь <b>{inc['appeals_count']}</b> обращений"
-            )
+        lines.append(
+            f"🔗 <b>Карточка [{html.escape(inc['incident_id'])}]:</b> «{html.escape(inc['title'])}» — "
+            f"теперь <b>{inc['appeals_count']}</b> обращ."
+        )
         causal = inc.get("evidence", {}).get("causal_link_ru")
         if causal:
             lines.append(f"🧠 <i>{html.escape(causal)}</i>")
-        else:
-            lines.append("<i>Связь — гипотеза ИИ, подтверждается сотрудником на дашборде.</i>")
-    else:
-        lines.append("\n📌 Записано как <b>единичный сигнал</b> (похожих системных проблем пока нет).")
-
+        lines.append("⬆️ <i>Появилось первым в списке на сайте.</i>")
     return "\n".join(lines)
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message) -> None:
-    if message.from_user:
-        USER_MODE[message.from_user.id] = "auto"
+    name = message.from_user.first_name if message.from_user else None
+    hi = f"Привет, {html.escape(name)}!" if name else "Привет!"
     text = (
-        "<b>UniPulse · ЧГУ им. А.А. Кадырова</b>\n\n"
-        "Я работаю сразу в двух режимах:\n"
-        "1. <b>🤖 ИИ-Аналитик (вопросы)</b> — спросите что угодно: <i>«Что и где не так?»</i>, "
-        "<i>«Какие проблемы во 2 корпусе?»</i>, <i>«Что самое срочное?»</i> — отвечу строго по реальным данным.\n"
-        "2. <b>📝 Приём обращений</b> — напишите жалобу (например, <i>«В 305 кабинете не открывается сайт»</i>), "
-        "и я скрою ПДн, определю службу и свяжу её с причиной (например, сбоем интернета) на живом дашборде.\n\n"
-        "Команды: /ask — задать вопрос ИИ · /appeal — подать жалобу · /status · /report"
+        f"<b>{hi} Я ИИ-поддержка UniPulse · ЧГУ</b>\n\n"
+        "Пишите мне обычными сообщениями:\n"
+        "• <b>Спросите про обстановку:</b> <i>«Что и где сейчас не так?»</i>, <i>«Что во 2 корпусе?»</i>\n"
+        "• <b>Сообщите о сбое:</b> <i>«В 305 кабинете не открывается сайт»</i> — я скрою ПДн, свяжу с причиной "
+        "и сразу подниму инцидент наверх ленты.\n"
+        "• <b>Откройте Mini App</b> кнопкой ниже — там отдельный чат с ИИ, быстрая подача сбоя и кнопка «У меня тоже (+1)»."
     )
     await message.answer(text, parse_mode="HTML", reply_markup=_main_keyboard())
 
@@ -176,18 +173,14 @@ async def cmd_start(message: Message) -> None:
 async def cmd_ask(message: Message) -> None:
     raw = (message.text or "").partition(" ")[2].strip()
     uid = message.from_user.id if message.from_user else 0
+    uname = message.from_user.first_name if message.from_user else None
     if not raw:
-        USER_MODE[uid] = "ask"
-        await message.answer("🤖 Режим <b>ИИ-Аналитика</b> включён. Напишите ваш вопрос — например: <i>«Что и где сейчас не так в университете?»</i>", parse_mode="HTML")
+        await message.answer("Напишите ваш вопрос — например: <i>«Что и где сейчас не так в университете?»</i>", parse_mode="HTML")
         return
-    wait_msg = await message.answer("🤖 ИИ-Аналитик изучает обращения...")
+    wait_msg = await message.answer("🤖 ИИ-поддержка проверяет данные...")
     try:
-        data = await _ask_ai_analyst(uid, raw)
-        reply = (
-            f"{_format_markdown_to_html(data['answer'])}\n\n"
-            f"<i>Источник: {html.escape(data.get('provider_used', 'AI'))}</i>"
-        )
-        await wait_msg.edit_text(reply[:4000], parse_mode="HTML", reply_markup=_main_keyboard())
+        data = await _call_support_ai(uid, raw, uname)
+        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
     except Exception as exc:
         await wait_msg.edit_text(f"⚠️ Не удалось получить ответ ИИ: {exc}")
 
@@ -195,14 +188,12 @@ async def cmd_ask(message: Message) -> None:
 @router.message(Command("appeal"))
 async def cmd_appeal(message: Message) -> None:
     raw = (message.text or "").partition(" ")[2].strip()
-    uid = message.from_user.id if message.from_user else 0
     if not raw:
-        USER_MODE[uid] = "appeal"
-        await message.answer("📝 Режим <b>приёма обращений</b> включён. Напишите текст проблемы — я скрою ПДн и добавлю её на дашборд.", parse_mode="HTML")
+        await message.answer("Напишите текст проблемы после /appeal или просто опишите её в чате с корпусом и аудиторией.")
         return
     try:
-        data = await _submit_appeal_to_api(raw)
-        await message.answer(_format_intake_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
+        data = await _submit_forced_appeal(raw)
+        await message.answer(_format_forced_intake_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
     except Exception as exc:
         await message.answer(f"⚠️ Ошибка обработки обращения: {exc}")
 
@@ -215,13 +206,16 @@ async def cmd_status(message: Message) -> None:
             resp.raise_for_status()
             data = resp.json()
         s = data["summary"]
+        top = data["incidents"][:3]
+        top_lines = "\n".join(
+            f"• <b>[{html.escape(c['incident_id'])}]</b> {html.escape(c['title'])} ({c['appeals_count']} обращ.)"
+            for c in top
+        )
         reply = (
-            f"📊 <b>Текущий пульс UniPulse</b>\n"
-            f"Набор: <code>{html.escape(data['dataset_name'])}</code>\n"
-            f"• Обращений: <b>{s['total_appeals']}</b>\n"
-            f"• Групп проблем: <b>{s['total_incidents']}</b> (системных: {s['systemic_incidents']})\n"
-            f"• Крупнейший очаг: <b>{s['largest_incident_size']}</b> сигналов\n"
-            f"• 🛡️ Скрыто ПДн: <b>{s['pii_total_redacted']}</b>"
+            f"📊 <b>Пульс университета сейчас</b>\n"
+            f"• Обращений: <b>{s['total_appeals']}</b> · Проблем: <b>{s['total_incidents']}</b> · "
+            f"🛡️ ПДн скрыто: <b>{s['pii_total_redacted']}</b>\n\n"
+            f"<b>Верхние очаги:</b>\n{top_lines}"
         )
         await message.answer(reply, parse_mode="HTML", reply_markup=_main_keyboard())
     except Exception as exc:
@@ -244,7 +238,7 @@ async def _send_report(target_message: Message) -> None:
         ]
         caption = (
             f"<b>Сводка UniPulse</b> ({s['total_appeals']} обращ. → {s['total_incidents']} проблем)\n\n"
-            f"<b>ТОП-5 приоритетных очагов:</b>\n" + "\n".join(top_lines)
+            f"<b>ТОП-5 очагов:</b>\n" + "\n".join(top_lines)
         )
         await target_message.answer(caption, parse_mode="HTML")
         pdf_file = BufferedInputFile(pdf_resp.content, filename="UniPulse_Report.pdf")
@@ -267,38 +261,35 @@ async def cb_report(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data == "ask_overview")
 async def cb_ask_overview(callback: CallbackQuery) -> None:
-    await callback.answer("Спрашиваю ИИ-Аналитика...")
+    await callback.answer("Спрашиваю ИИ-поддержку...")
     if not callback.message:
         return
     uid = callback.from_user.id if callback.from_user else 0
-    wait_msg = await callback.message.answer("🤖 ИИ-Аналитик готовит сводку: что и где сейчас не так...")
+    uname = callback.from_user.first_name if callback.from_user else None
+    wait_msg = await callback.message.answer("🤖 ИИ-поддержка готовит сводку...")
     try:
-        data = await _ask_ai_analyst(
+        data = await _call_support_ai(
             uid,
-            "Кратко и чётко расскажи, что и где сейчас не так в университете: назови 4 самые важные проблемы, корпуса/аудитории и ответственные службы.",
+            "Кратко и по делу расскажи, что и где сейчас не так в университете: 4 главные проблемы, корпуса и службы.",
+            uname,
         )
-        reply = (
-            f"{_format_markdown_to_html(data['answer'])}\n\n"
-            f"<i>Источник: {html.escape(data.get('provider_used', 'AI'))} · "
-            f"Вы можете задать любой уточняющий вопрос прямо в чат.</i>"
-        )
-        await wait_msg.edit_text(reply[:4000], parse_mode="HTML", reply_markup=_main_keyboard())
+        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
     except Exception as exc:
-        await wait_msg.edit_text(f"⚠️ Ошибка ИИ-Аналитика: {exc}")
+        await wait_msg.edit_text(f"⚠️ Ошибка ИИ-поддержки: {exc}")
 
 
 @router.callback_query(F.data.in_(set(DEMO_EXAMPLES.keys())))
 async def cb_demo_appeal(callback: CallbackQuery) -> None:
     key = callback.data or "demo_causal_305"
     sample_text = DEMO_EXAMPLES[key]
-    await callback.answer("Отправляю тестовое обращение...")
+    await callback.answer("Отправляю тестовое сообщение...")
     if not callback.message:
         return
-    await callback.message.answer(f"📨 <i>Тестовое обращение:</i>\n«{html.escape(sample_text)}»", parse_mode="HTML")
+    await callback.message.answer(f"📨 <i>Тестовое сообщение:</i>\n«{html.escape(sample_text)}»", parse_mode="HTML")
     try:
-        data = await _submit_appeal_to_api(sample_text)
+        data = await _submit_forced_appeal(sample_text)
         await callback.message.answer(
-            _format_intake_reply(data),
+            _format_forced_intake_reply(data),
             parse_mode="HTML",
             reply_markup=_main_keyboard(),
         )
@@ -309,36 +300,17 @@ async def cb_demo_appeal(callback: CallbackQuery) -> None:
 @router.message(F.text)
 async def handle_free_text(message: Message) -> None:
     text = (message.text or "").strip()
-    if len(text) < 3:
-        await message.answer("Напишите вопрос к ИИ (например: «Что и где не так?») или текст обращения.")
+    if not text:
         return
-
     uid = message.from_user.id if message.from_user else 0
-    mode = USER_MODE.get(uid, "auto")
-    treat_as_question = (mode == "ask") or (mode == "auto" and _is_question(text))
+    uname = message.from_user.first_name if message.from_user else None
 
-    if treat_as_question:
-        wait_msg = await message.answer("🤖 ИИ-Аналитик проверяет данные...")
-        try:
-            data = await _ask_ai_analyst(uid, text)
-            reply = (
-                f"{_format_markdown_to_html(data['answer'])}\n\n"
-                f"<i>{html.escape(data.get('provider_used', 'AI'))} · "
-                f"Чтобы отправить жалобу, напишите её как факт или через /appeal</i>"
-            )
-            await wait_msg.edit_text(reply[:4000], parse_mode="HTML", reply_markup=_main_keyboard())
-        except Exception as exc:
-            await wait_msg.edit_text(f"⚠️ Ошибка ИИ-Аналитика: {exc}")
-    else:
-        try:
-            data = await _submit_appeal_to_api(text)
-            await message.answer(
-                _format_intake_reply(data),
-                parse_mode="HTML",
-                reply_markup=_main_keyboard(),
-            )
-        except Exception as exc:
-            await message.answer(f"⚠️ Ошибка обработки обращения: {exc}")
+    wait_msg = await message.answer("🤖 ...")
+    try:
+        data = await _call_support_ai(uid, text, uname)
+        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
+    except Exception as exc:
+        await wait_msg.edit_text(f"⚠️ Не удалось связаться с ИИ-поддержкой: {exc}")
 
 
 async def main() -> None:
@@ -353,15 +325,15 @@ async def main() -> None:
             await bot.set_chat_menu_button(
                 menu_button=MenuButtonWebApp(
                     text="UniPulse",
-                    web_app=WebAppInfo(url=PUBLIC_APP_URL),
+                    web_app=WebAppInfo(url=_miniapp_url("/miniapp")),
                 )
             )
-            logger.info("Set Telegram WebApp Menu Button -> %s", PUBLIC_APP_URL)
+            logger.info("Set Telegram WebApp Menu Button -> %s", _miniapp_url("/miniapp"))
         except Exception as exc:
             logger.warning("Could not set WebApp menu button: %s", exc)
     dp = Dispatcher()
     dp.include_router(router)
-    logger.info("UniPulse Telegram bot started (API=%s, PUBLIC=%s)", API_INTERNAL_URL, PUBLIC_APP_URL)
+    logger.info("UniPulse Telegram bot started (API=%s, MINIAPP=%s)", API_INTERNAL_URL, _miniapp_url("/miniapp"))
     await dp.start_polling(bot)
 
 

@@ -218,6 +218,7 @@ class UniPulsePipeline:
     ) -> dict:
         """Обрабатывает новое обращение в реальном времени (из Telegram-бота или формы на сайте)."""
         new_id = f"LIVE-{len(result.appeals) + 1:04d}"
+        now_iso = datetime.now(timezone.utc).isoformat()
         today_str = payload.date or datetime.now().strftime("%Y-%m-%d")
 
         masked, matches = self.pii_shield.redact(payload.text, use_ner=True)
@@ -231,6 +232,7 @@ class UniPulsePipeline:
         appeal = AppealRecord(
             id=new_id,
             date=today_str,
+            created_at=now_iso,
             text_masked=masked,
             building_raw=payload.building,
             room_raw=payload.room,
@@ -296,6 +298,8 @@ class UniPulsePipeline:
             matched_card.appeal_ids.insert(0, appeal.id)
             matched_card.appeals_count = len(matched_card.appeal_ids)
             matched_card.date_last = max(matched_card.date_last, appeal.date)
+            matched_card.updated_at = now_iso
+            matched_card.is_live_updated = True
             matched_card.pii_redacted_in_cluster += appeal.pii_count
             matched_card.priority_score = round(min(100.0, matched_card.priority_score + 2.5), 1)
             if appeal.entities.building_source == "text" or appeal.entities.room_source == "text":
@@ -319,6 +323,8 @@ class UniPulsePipeline:
                     category=appeal.category,
                     dept_obj=dept_obj,
                 )
+                new_card.updated_at = now_iso
+                new_card.is_live_updated = True
                 appeal.incident_id = inc_id
                 partner.incident_id = inc_id
                 result.singletons = [s for s in result.singletons if s.id != partner.id]
@@ -326,7 +332,26 @@ class UniPulsePipeline:
                 matched_card = new_card
                 created_new_incident = True
             else:
-                result.singletons.insert(0, appeal)
+                # Живое обращение из Telegram / Mini App / сайта сразу появляется вверху ленты как новая карточка!
+                inc_id = f"INC-{len(result.incidents) + 1:02d}"
+                ev = IncidentClusterer.build_evidence([appeal], np.ones((1, 1), dtype=np.float32), scope="local")
+                dept_obj = next((d for d in result.departments if d.name == appeal.department), None)
+                new_card = build_extractive_card(
+                    incident_id=inc_id,
+                    appeals=[appeal],
+                    evidence=ev,
+                    scope="local",
+                    department=appeal.department,
+                    category=appeal.category,
+                    dept_obj=dept_obj,
+                )
+                new_card.updated_at = now_iso
+                new_card.is_live_updated = True
+                new_card.hypothesis_note = "Новое живое обращение — ожидает проверки специалистом"
+                appeal.incident_id = inc_id
+                result.incidents.insert(0, new_card)
+                matched_card = new_card
+                created_new_incident = True
 
         # Обновляем агрегаты и «Пульс»
         self._refresh_summary_and_pulse(result)
@@ -380,7 +405,15 @@ class UniPulsePipeline:
             if a.entities.building_source == "text" or a.entities.room_source == "text":
                 recovered += 1
 
-        result.incidents.sort(key=lambda c: (c.priority_score, c.appeals_count), reverse=True)
+        result.incidents.sort(
+            key=lambda c: (
+                1 if c.is_live_updated else 0,
+                c.updated_at if c.is_live_updated else "",
+                c.priority_score,
+                c.appeals_count,
+            ),
+            reverse=True,
+        )
         result.pulse = compute_pulse(result.appeals, result.incidents)
         result.building_stats = compute_building_stats(result.appeals, result.incidents)
         result.department_stats = compute_department_stats(result.appeals, result.incidents, result.departments)

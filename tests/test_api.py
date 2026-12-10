@@ -103,3 +103,41 @@ def test_building_stats_and_analyst_chat_endpoint() -> None:
     assert chat.status_code == 200
     body = chat.json()
     assert "ПДн" in body["answer"] or "маскир" in body["answer"].lower()
+
+
+def test_bot_support_distinguishes_greeting_from_incident_and_bubbles_to_top() -> None:
+    client.post("/api/analyze/preset/demo", params={"use_llm": "false"})
+    client.post("/api/settings", json={"provider": "extractive_fallback"})
+
+    before_count = client.get("/api/analysis").json()["summary"]["total_appeals"]
+
+    # 1. Приветствие НИКОГДА не должно создавать обращение!
+    r_hi = client.post("/api/bot/support", json={"message": "привет", "user_name": "Ахмед"})
+    assert r_hi.status_code == 200
+    hi_data = r_hi.json()
+    assert hi_data["intent"] == "chat"
+    assert hi_data["created_appeal_id"] is None
+    assert client.get("/api/analysis").json()["summary"]["total_appeals"] == before_count
+
+    # 2. Реальная жалоба должна фиксироваться и сразу подниматься на #1 списка инцидентов!
+    r_inc = client.post(
+        "/api/bot/support",
+        json={"message": "В 305 кабинете второго корпуса не открывается сайт Google", "channel": "telegram"},
+    )
+    assert r_inc.status_code == 200
+    inc_data = r_inc.json()
+    assert inc_data["intent"] == "incident_report"
+    assert inc_data["created_appeal_id"] is not None
+    assert inc_data["matched_incident"] is not None
+
+    top_card = client.get("/api/analysis").json()["incidents"][0]
+    assert top_card["incident_id"] == inc_data["matched_incident"]["incident_id"]
+    assert top_card["is_live_updated"] is True
+
+    # 3. Кнопка «У меня тоже (+1)» увеличивает счётчик и держит карточку сверху
+    target_id = client.get("/api/analysis").json()["incidents"][3]["incident_id"]
+    before_target_cnt = client.get("/api/analysis").json()["incidents"][3]["appeals_count"]
+    r_me = client.post(f"/api/incidents/{target_id}/me-too")
+    assert r_me.status_code == 200
+    assert r_me.json()["appeals_count"] == before_target_cnt + 1
+    assert client.get("/api/analysis").json()["incidents"][0]["incident_id"] == target_id

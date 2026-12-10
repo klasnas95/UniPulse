@@ -2,6 +2,7 @@ import type {
   AnalysisResult,
   AnalystChatMessage,
   AnalystChatResponse,
+  BotSupportResponse,
   EvaluationReport,
   IncidentCard,
   LLMProvider,
@@ -42,7 +43,7 @@ export const api = {
     });
   },
 
-  submitLiveAppeal: (text: string, building?: string, room?: string) =>
+  submitLiveAppeal: (text: string, building?: string, room?: string, channel = 'web') =>
     jsonRequest<{
       appeal: AnalysisResult['appeals'][number];
       matched_incident: IncidentCard | null;
@@ -55,7 +56,7 @@ export const api = {
         text,
         building: building || null,
         room: room || null,
-        channel: 'web',
+        channel,
       }),
     }),
 
@@ -93,6 +94,28 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question, history }),
+    }),
+
+  botSupport: (
+    message: string,
+    history: AnalystChatMessage[],
+    channel = 'miniapp',
+    userName?: string,
+  ) =>
+    jsonRequest<BotSupportResponse>('/api/bot/support', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        history,
+        channel,
+        user_name: userName || null,
+      }),
+    }),
+
+  confirmMeToo: (incidentId: string) =>
+    jsonRequest<IncidentCard>(`/api/incidents/${encodeURIComponent(incidentId)}/me-too`, {
+      method: 'POST',
     }),
 
   detachAppeal: (incidentId: string, appealId: string) =>

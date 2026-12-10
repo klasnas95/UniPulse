@@ -65,6 +65,8 @@ export interface IncidentCard {
   room: string | null;
   date_first: string;
   date_last: string;
+  updated_at?: string;
+  is_live_updated?: boolean;
   appeal_ids: string[];
   cited_ids: string[];
   appeals_count: number;
@@ -147,6 +149,17 @@ export interface AnalystChatMessage {
 export interface AnalystChatResponse {
   answer: string;
   cited_incident_ids: string[];
+  provider_used: string;
+  latency_ms: number;
+}
+
+export interface BotSupportResponse {
+  intent: 'chat' | 'incident_report' | 'clarify';
+  reply: string;
+  cited_incident_ids: string[];
+  created_appeal_id: string | null;
+  matched_incident: IncidentCard | null;
+  pii_redacted_count: number;
   provider_used: string;
   latency_ms: number;
 }

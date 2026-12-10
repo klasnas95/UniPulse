@@ -37,6 +37,7 @@ class ExtractedEntities(BaseModel):
 class AppealRecord(BaseModel):
     id: str
     date: str
+    created_at: str = ""
     text_masked: str
     building_raw: str | None = None
     room_raw: str | None = None
@@ -80,6 +81,8 @@ class IncidentCard(BaseModel):
     room: str | None = None
     date_first: str
     date_last: str
+    updated_at: str = ""
+    is_live_updated: bool = False
     appeal_ids: list[str] = Field(default_factory=list)
     cited_ids: list[str] = Field(default_factory=list)
     appeals_count: int = 0
@@ -161,6 +164,24 @@ class AnalystChatRequest(BaseModel):
 class AnalystChatResponse(BaseModel):
     answer: str
     cited_incident_ids: list[str] = Field(default_factory=list)
+    provider_used: str
+    latency_ms: int = 0
+
+
+class BotSupportRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    history: list[AnalystChatMessage] = Field(default_factory=list)
+    channel: str = "telegram"
+    user_name: str | None = None
+
+
+class BotSupportResponse(BaseModel):
+    intent: Literal["chat", "incident_report", "clarify"]
+    reply: str
+    cited_incident_ids: list[str] = Field(default_factory=list)
+    created_appeal_id: str | None = None
+    matched_incident: IncidentCard | None = None
+    pii_redacted_count: int = 0
     provider_used: str
     latency_ms: int = 0
 

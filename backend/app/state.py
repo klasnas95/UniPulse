@@ -17,6 +17,8 @@ from .models import (
     AnalysisResult,
     AnalystChatRequest,
     AnalystChatResponse,
+    BotSupportRequest,
+    BotSupportResponse,
     Department,
     EvaluationReport,
     IncidentCard,
@@ -264,6 +266,100 @@ class AppState:
             result=res,
             history=req.history,
         )
+
+    def handle_bot_support(self, req: BotSupportRequest) -> BotSupportResponse:
+        """Единый ИИ-поддержки для Telegram-бота и Mini App: общается, отвечает на вопросы и принимает реальные сбои."""
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+
+        ai = self.pipeline.llm.classify_and_reply_support(
+            message=req.message,
+            result=res,
+            history=req.history,
+            user_name=req.user_name,
+        )
+
+        if ai["intent"] != "incident_report":
+            return BotSupportResponse(
+                intent=ai["intent"],
+                reply=ai["reply"],
+                cited_incident_ids=ai["cited_incident_ids"],
+                provider_used=ai["provider_used"],
+                latency_ms=ai["latency_ms"],
+            )
+
+        # Реальный сбой: прогоняем через Щит ПДн + кластеризацию + поднимаем карточку на #1 дашборда!
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+            outcome = self.pipeline.ingest_live_appeal(
+                res,
+                LiveAppealInput(
+                    text=req.message,
+                    building=ai.get("building"),
+                    room=ai.get("room"),
+                    channel=req.channel,
+                ),
+            )
+
+        appeal = outcome["appeal"]
+        inc: IncidentCard | None = outcome.get("matched_incident")
+        cited = list(ai["cited_incident_ids"])
+        if inc and inc.incident_id not in cited:
+            cited.insert(0, inc.incident_id)
+
+        return BotSupportResponse(
+            intent="incident_report",
+            reply=ai["reply"],
+            cited_incident_ids=cited,
+            created_appeal_id=appeal.id,
+            matched_incident=inc,
+            pii_redacted_count=appeal.pii_count,
+            provider_used=ai["provider_used"],
+            latency_ms=ai["latency_ms"],
+        )
+
+    def confirm_me_too(self, incident_id: str, channel: str = "miniapp") -> IncidentCard:
+        """Кнопка «У меня тоже (+1)» в Mini App: добавляет подтверждение и поднимает проблему вверх."""
+        from datetime import datetime, timezone
+
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+            card = next((c for c in res.incidents if c.incident_id == incident_id), None)
+            if card is None:
+                raise KeyError(f"Инцидент {incident_id} не найден")
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            loc_str = ", ".join(x for x in (card.building, f"ауд. {card.room}" if card.room else None) if x)
+            text = f"Подтверждение из Mini App («У меня тоже»): {card.title}" + (f" ({loc_str})" if loc_str else "")
+            new_id = f"LIVE-{len(res.appeals) + 1:04d}"
+
+            from .entity_extractor import extract_entities
+            from .models import AppealRecord
+
+            appeal = AppealRecord(
+                id=new_id,
+                date=today_str,
+                created_at=now_iso,
+                text_masked=text,
+                building_raw=card.building,
+                room_raw=card.room,
+                channel=channel,
+                entities=extract_entities(text, card.building, card.room),
+                department=card.department,
+                category=card.category,
+                classification_confidence=0.99,
+                incident_id=card.incident_id,
+            )
+            res.appeals.insert(0, appeal)
+            card.appeal_ids.insert(0, appeal.id)
+            card.appeals_count = len(card.appeal_ids)
+            card.date_last = max(card.date_last, today_str)
+            card.updated_at = now_iso
+            card.is_live_updated = True
+            card.priority_score = round(min(100.0, card.priority_score + 2.0), 1)
+            self.pipeline._refresh_summary_and_pulse(res)
+            return card
 
     def run_deep_causal_link(self) -> dict[str, Any]:
         """Запускает глубокий ИИ-поиск причинно-следственных связей и безопасно применяет валидные гипотезы."""

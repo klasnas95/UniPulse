@@ -142,10 +142,13 @@ def build_extractive_card(
     sample = appeals[:3]
     sample_ids = [a.id for a in sample]
     quotes = "; ".join(f"[{a.id}] «{a.text_masked[:110].rstrip('.')}»" for a in sample)
-    summary = (
-        f"Зафиксировано {len(appeals)} связанных обращений за период {date_first}–{date_last}. "
-        f"Характерные сигналы: {quotes}."
-    )
+    if len(appeals) == 1:
+        summary = f"Зафиксировано новое живое обращение ({date_first}): {quotes}."
+    else:
+        summary = (
+            f"Зафиксировано {len(appeals)} связанных обращений за период {date_first}–{date_last}. "
+            f"Характерные сигналы: {quotes}."
+        )
 
     sla_text = f" (ориентир SLA: {dept_obj.sla_hours} ч.)" if dept_obj else ""
     if scope == "campus_systemic":
@@ -183,6 +186,8 @@ def build_extractive_card(
         room=evidence.matched_room,
         date_first=date_first,
         date_last=date_last,
+        updated_at=f"{date_last}T12:00:00",
+        is_live_updated=False,
         appeal_ids=[a.id for a in appeals],
         cited_ids=sample_ids,
         appeals_count=len(appeals),
@@ -424,6 +429,175 @@ class LLMService:
             provider_used="extractive_fallback",
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
+
+    def classify_and_reply_support(
+        self,
+        message: str,
+        result: AnalysisResult,
+        history: list[AnalystChatMessage] | None = None,
+        user_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Умная ИИ-поддержка UniPulse: отличает приветствие/вопрос/уточнение от реальной жалобы о сбое."""
+        t0 = time.perf_counter()
+        valid_inc_ids = {c.incident_id for c in result.incidents}
+
+        inc_lines = []
+        for c in result.incidents[:16]:
+            loc = ", ".join(x for x in (c.building, f"ауд. {c.room}" if c.room else None) if x) or "весь вуз"
+            inc_lines.append(
+                f"- [{c.incident_id}] ({c.severity}, {c.appeals_count} обр.) {c.title} | {c.department} | {loc}"
+            )
+        b_lines = [
+            f"- {b.building}: {b.appeals_count} обр., {b.incidents_count} пробл."
+            for b in result.building_stats[:8]
+        ]
+
+        sys_prompt = (
+            "Ты дружелюбная ИИ-поддержка UniPulse (ЧГУ им. А.А. Кадырова). "
+            "Отвечай строго JSON без markdown."
+        )
+        name_hint = f"Имя пользователя: {user_name}\n" if user_name else ""
+        user_prompt = (
+            f"{name_hint}"
+            "Определи намерение пользователя (intent) и дай живой, краткий, полезный ответ на русском:\n"
+            '1. "chat" — приветствие ("привет", "салам", "здравствуйте"), благодарность, вопрос о боте или вопрос о текущей ситуации в вузе ("что и где не так?", "что во 2 корпусе?"). Для вопросов отвечай ТОЛЬКО по сводке ниже с указанием [INC-xx].\n'
+            '2. "clarify" — пользователь написал слишком расплывчато ("помогите", "сломалось", "проблема") без описания, что именно и где случилось. Вежливо уточни что случилось и в каком корпусе/аудитории.\n'
+            '3. "incident_report" — ТОЛЬКО если пользователь реально сообщает о конкретной поломке, сбое или жалобе в университете (например: не работает интернет/сайт, холодно в аудитории, не работает проектор/турникет/свет/вода). В reply кратко подтверди, что фиксируешь сигнал и передаёшь нужной службе (если в сводке уже есть похожий очаг — упомяни его [INC-xx]).\n\n'
+            f"ТЕКУЩАЯ СВОДКА ({result.summary.total_appeals} обр., {result.summary.total_incidents} пробл., скрыто ПДн: {result.summary.pii_total_redacted}):\n"
+            + "\n".join(b_lines)
+            + "\nПРОБЛЕМЫ:\n"
+            + "\n".join(inc_lines)
+            + f"\n\nСООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ: {message}\n\n"
+            'Верни строго JSON: {"intent": "chat|clarify|incident_report", "reply": "...", "building": null, "room": null}'
+        )
+
+        messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+        for h in (history or [])[-4:]:
+            messages.append({"role": h.role, "content": h.content})
+        messages.append({"role": "user", "content": user_prompt})
+
+        for provider in self._provider_fallback_order():
+            if provider == "extractive_fallback":
+                break
+            try:
+                raw = self._chat_messages(provider, messages, max_tokens=650)
+                if not raw:
+                    continue
+                cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+                m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+                if not m:
+                    continue
+                parsed = json.loads(m.group(0))
+                intent = str(parsed.get("intent", "chat")).strip()
+                if intent not in {"chat", "clarify", "incident_report"}:
+                    intent = "chat"
+                reply = str(parsed.get("reply", "")).strip()
+                if not reply:
+                    continue
+                # Жёсткая защита: короткие приветствия НИКОГДА не должны становиться жалобами
+                if self._is_smalltalk_or_greeting(message):
+                    intent = "chat"
+                cited = [
+                    cid
+                    for cid in dict.fromkeys(re.findall(r"INC-\d{2,3}", reply))
+                    if cid in valid_inc_ids
+                ]
+                return {
+                    "intent": intent,
+                    "reply": reply,
+                    "building": parsed.get("building") or None,
+                    "room": parsed.get("room") or None,
+                    "cited_incident_ids": cited,
+                    "provider_used": f"{provider}:{self._active_model_name(provider)}",
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                }
+            except Exception as exc:
+                logger.warning("Support AI failed on %s: %s", provider, exc)
+                if not self.settings.auto_fallback:
+                    break
+
+        # Надёжный локальный fallback (приветствия и вопросы НИКОГДА не создают ложных обращений!)
+        return self._local_support_fallback(message, result, user_name, t0)
+
+    @staticmethod
+    def _is_smalltalk_or_greeting(text: str) -> bool:
+        low = re.sub(r"[^\wа-яё\s]", " ", text.lower()).strip()
+        words = low.split()
+        if not words:
+            return True
+        greetings = {
+            "привет", "приветик", "здравствуй", "здравствуйте", "добрый", "доброе", "доброго",
+            "салам", "ассаламу", "алейкум", "хай", "ку", "хелло", "hello", "hi", "спасибо",
+            "спс", "благодарю", "пока", "досвидания", "ок", "окей", "хорошо", "понял", "понятно",
+            "тест", "проверка", "как", "дела", "ты", "кто", "что", "умеешь",
+        }
+        if len(words) <= 4 and all(w in greetings for w in words):
+            return True
+        return False
+
+    def _local_support_fallback(
+        self, message: str, result: AnalysisResult, user_name: str | None, t0: float
+    ) -> dict[str, Any]:
+        low = message.lower().strip()
+        if self._is_smalltalk_or_greeting(message):
+            hi = f"Привет, {user_name}!" if user_name else "Привет!"
+            return {
+                "intent": "chat",
+                "reply": (
+                    f"{hi} Я ИИ-поддержка UniPulse ЧГУ. Могу рассказать, что и где сейчас не так в университете, "
+                    "или зарегистрировать сообщение о сбое — просто опишите проблему и укажите корпус/аудиторию."
+                ),
+                "building": None,
+                "room": None,
+                "cited_incident_ids": [],
+                "provider_used": "extractive_fallback",
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        is_question = "?" in low or bool(
+            re.match(r"^(?:что|где|какие|какой|сколько|почему|когда|покажи|расскажи|подскажи|статус|сводк)\b", low)
+        )
+        if is_question:
+            ans, cited = self._local_analyst_answer(message, result)
+            return {
+                "intent": "chat",
+                "reply": ans,
+                "building": None,
+                "room": None,
+                "cited_incident_ids": cited,
+                "provider_used": "extractive_fallback",
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        problem_hints = (
+            "не работает", "не открыва", "не грузит", "сломал", "пропал", "холод", "батаре",
+            "интернет", "wi-fi", "вайфай", "сайт", "проектор", "компьютер", "свет", "розетк",
+            "протек", "течет", "течёт", "турникет", "очеред", "вод", "расписан", "стипенд",
+            "ауд", "каб", "корпус", "общежит", "общаг", "столов", "душно",
+        )
+        if any(h in low for h in problem_hints) and len(low) >= 10:
+            return {
+                "intent": "incident_report",
+                "reply": "Понял вас — фиксирую сообщение о сбое и передаю в профильную службу.",
+                "building": None,
+                "room": None,
+                "cited_incident_ids": [],
+                "provider_used": "extractive_fallback",
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        return {
+            "intent": "clarify",
+            "reply": (
+                "Подскажите, пожалуйста, подробнее: вы хотите узнать текущую ситуацию в университете "
+                "или сообщить о конкретном сбое? Если о сбое — напишите, что случилось и в каком корпусе/аудитории."
+            ),
+            "building": None,
+            "room": None,
+            "cited_incident_ids": [],
+            "provider_used": "extractive_fallback",
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+        }
 
     def discover_causal_links(self, result: AnalysisResult) -> dict[str, Any]:
         """Глубокий ИИ-поиск скрытых причинно-следственных связей среди кандидатов одной локации."""

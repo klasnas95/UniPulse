@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -25,6 +25,7 @@ import { UploadAndLiveTab } from './components/UploadAndLiveTab';
 import type { AnalysisResult, IncidentCard } from './types';
 
 type TabId = 'pulse' | 'analyst' | 'upload' | 'eval' | 'settings';
+type SortMode = 'newest' | 'count' | 'priority';
 
 const SEV_DOT: Record<IncidentCard['severity'], string> = {
   critical: 'bg-signal-alert',
@@ -62,37 +63,63 @@ export function App() {
   const [deptFilter, setDeptFilter] = useState('ALL');
   const [buildingFilter, setBuildingFilter] = useState('ALL');
   const [sevFilter, setSevFilter] = useState('ALL');
+  const [sortBy, setSortBy] = useState<SortMode>('newest');
   const [showSingletons, setShowSingletons] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const lastTotalRef = useRef<number | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 4500);
   };
 
-  const refreshAnalysis = async () => {
+  const refreshAnalysis = async (silent = false) => {
     try {
       const res = await api.getAnalysis();
+      const prevTotal = lastTotalRef.current;
+      const gotNewLive =
+        silent && prevTotal !== null && res.summary.total_appeals > prevTotal;
+      lastTotalRef.current = res.summary.total_appeals;
+
       setData(res);
-      setSelectedId((prev) =>
-        prev && res.incidents.some((c) => c.incident_id === prev)
+      setSelectedId((prev) => {
+        if (gotNewLive && res.incidents[0]?.is_live_updated) {
+          return res.incidents[0].incident_id;
+        }
+        return prev && res.incidents.some((c) => c.incident_id === prev)
           ? prev
-          : res.incidents[0]?.incident_id ?? null,
-      );
+          : res.incidents[0]?.incident_id ?? null;
+      });
+      if (gotNewLive) {
+        const top = res.incidents[0];
+        showToast(
+          top
+            ? `Новое сообщение → [${top.incident_id}] ${top.title}`
+            : 'Поступило новое сообщение о сбое',
+        );
+      }
       setError(null);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Сервер UniPulse недоступен. Запустите 1_ЗАПУСТИТЬ_САЙТ.bat.',
-      );
+      if (!silent) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Сервер UniPulse недоступен. Запустите 1_ЗАПУСТИТЬ_САЙТ.bat.',
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    refreshAnalysis();
+    refreshAnalysis(false);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshAnalysis(true);
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
   }, []);
 
   const appealsById = useMemo(() => {
@@ -106,7 +133,7 @@ export function App() {
   const filteredIncidents = useMemo(() => {
     if (!data) return [];
     const q = search.trim().toLowerCase();
-    return data.incidents.filter((c) => {
+    const list = data.incidents.filter((c) => {
       if (deptFilter !== 'ALL' && c.department !== deptFilter) return false;
       if (sevFilter !== 'ALL' && c.severity !== sevFilter) return false;
       if (buildingFilter !== 'ALL') {
@@ -118,7 +145,25 @@ export function App() {
         `${c.incident_id} ${c.title} ${c.summary} ${c.department} ${c.building || ''} ${c.room || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [data, search, deptFilter, buildingFilter, sevFilter]);
+
+    const sorted = [...list];
+    if (sortBy === 'newest') {
+      sorted.sort((a, b) => {
+        const la = a.is_live_updated ? 1 : 0;
+        const lb = b.is_live_updated ? 1 : 0;
+        if (la !== lb) return lb - la;
+        const ta = a.updated_at || a.date_last;
+        const tb = b.updated_at || b.date_last;
+        if (ta !== tb) return tb.localeCompare(ta);
+        return b.priority_score - a.priority_score;
+      });
+    } else if (sortBy === 'count') {
+      sorted.sort((a, b) => b.appeals_count - a.appeals_count || b.priority_score - a.priority_score);
+    } else {
+      sorted.sort((a, b) => b.priority_score - a.priority_score || b.appeals_count - a.appeals_count);
+    }
+    return sorted;
+  }, [data, search, deptFilter, buildingFilter, sevFilter, sortBy]);
 
   const activeIncident = useMemo(() => {
     if (!filteredIncidents.length) return null;
@@ -360,8 +405,8 @@ export function App() {
               onSelectDepartment={setDeptFilter}
             />
 
-            {/* Поиск и фильтры одной строкой */}
-            <section className="flex flex-col gap-2 rounded-xl border border-paper-200 bg-white p-3 sm:flex-row sm:items-center">
+            {/* Поиск, фильтры и сортировка */}
+            <section className="flex flex-col gap-2 rounded-xl border border-paper-200 bg-white p-3 lg:flex-row lg:items-center">
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-400" />
                 <input
@@ -373,7 +418,30 @@ export function App() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2 sm:flex">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-paper-200 bg-paper-50 p-0.5 text-xs">
+                  {(
+                    [
+                      ['newest', 'Новые'],
+                      ['count', 'По кол-ву'],
+                      ['priority', 'По важности'],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setSortBy(mode)}
+                      className={`rounded-md px-2.5 py-1.5 font-medium transition ${
+                        sortBy === mode
+                          ? 'bg-ink-950 text-white'
+                          : 'text-ink-600 hover:text-ink-950'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
                 <select
                   value={deptFilter}
                   onChange={(e) => setDeptFilter(e.target.value)}
@@ -452,6 +520,17 @@ export function App() {
                               <span className={isSelected ? 'text-teal-300' : 'text-ink-500'}>
                                 {inc.incident_id}
                               </span>
+                              {inc.is_live_updated && (
+                                <span
+                                  className={`rounded px-1 py-0.5 text-[9px] font-bold ${
+                                    isSelected
+                                      ? 'bg-teal-400/20 text-teal-200'
+                                      : 'bg-signal-500/15 text-signal-600'
+                                  }`}
+                                >
+                                  LIVE
+                                </span>
+                              )}
                               <span className={isSelected ? 'text-white/45' : 'text-ink-400'}>
                                 · {STATUS_SHORT[inc.status]}
                               </span>

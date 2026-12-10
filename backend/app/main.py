@@ -16,6 +16,7 @@ from .config import FRONTEND_DIST_DIR
 from .exporter import export_executive_pdf, export_incidents_csv, export_result_json
 from .models import (
     AnalystChatRequest,
+    BotSupportRequest,
     DetachAppealRequest,
     LiveAppealInput,
     MergeIncidentsRequest,
@@ -151,6 +152,19 @@ def deep_causal_link() -> dict[str, Any]:
 @app.post("/api/analyst/chat")
 def analyst_chat(req: AnalystChatRequest) -> dict[str, Any]:
     return state.ask_analyst(req).model_dump()
+
+
+@app.post("/api/bot/support")
+def bot_support(req: BotSupportRequest) -> dict[str, Any]:
+    return state.handle_bot_support(req).model_dump()
+
+
+@app.post("/api/incidents/{incident_id}/me-too")
+def incident_me_too(incident_id: str) -> dict[str, Any]:
+    try:
+        return state.confirm_me_too(incident_id, channel="miniapp").model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/incidents/detach")
