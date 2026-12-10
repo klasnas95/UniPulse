@@ -45,6 +45,17 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def allow_telegram_miniapp_iframe(request, call_next):
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = (
+        "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://t.me *"
+    )
+    if "x-frame-options" in response.headers:
+        del response.headers["x-frame-options"]
+    return response
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {
