@@ -40,7 +40,8 @@ class AppState:
         self._load_default_departments()
 
     def _load_default_departments(self) -> None:
-        dept_path = DATA_DIR / "departments.csv"
+        v2_dept = DATA_DIR / "UniPulse_CHGU_departments_v2.csv"
+        dept_path = v2_dept if v2_dept.exists() else (DATA_DIR / "departments.csv")
         if dept_path.exists():
             self.departments = load_departments_csv(dept_path)
 
@@ -48,7 +49,8 @@ class AppState:
         with self._lock:
             if self.result is not None:
                 return self.result
-            demo_path = DATA_DIR / "appeals_demo.csv"
+            v2_path = DATA_DIR / "UniPulse_CHGU_appeals_v2.csv"
+            demo_path = v2_path if v2_path.exists() else (DATA_DIR / "appeals_demo.csv")
             if demo_path.exists():
                 records, meta = load_appeals_csv(demo_path)
                 self.result = self.pipeline.analyze(
@@ -85,14 +87,18 @@ class AppState:
 
     def analyze_preset(self, preset: str, use_llm: bool = True) -> AnalysisResult:
         preset_map = {
-            "demo": DATA_DIR / "appeals_demo.csv",
-            "holdout": DATA_DIR / "appeals_holdout.csv",
-            "holdout_cp1251": DATA_DIR / "appeals_holdout_cp1251.csv",
+            "chgu_v2": (DATA_DIR / "UniPulse_CHGU_appeals_v2.csv", DATA_DIR / "UniPulse_CHGU_departments_v2.csv"),
+            "demo": (DATA_DIR / "appeals_demo.csv", DATA_DIR / "departments.csv"),
+            "holdout": (DATA_DIR / "appeals_holdout.csv", DATA_DIR / "departments.csv"),
+            "holdout_cp1251": (DATA_DIR / "appeals_holdout_cp1251.csv", DATA_DIR / "departments.csv"),
         }
-        path = preset_map.get(preset)
-        if path is None or not path.exists():
+        entry = preset_map.get(preset)
+        if entry is None or not entry[0].exists():
             raise FileNotFoundError(f"Пресет '{preset}' не найден.")
+        path, dept_path = entry
         with self._lock:
+            if dept_path.exists():
+                self.departments = load_departments_csv(dept_path)
             records, meta = load_appeals_csv(path)
             self.result = self.pipeline.analyze(
                 raw_records=records,
@@ -204,11 +210,12 @@ class AppState:
             else:
                 app_path = DATA_DIR / "appeals_holdout.csv"
                 gt_path = DATA_DIR / "appeals_holdout_gt.csv"
+            eval_depts = load_departments_csv(DATA_DIR / "departments.csv")
             report = evaluate_on_dataset(
                 pipeline=self.pipeline,
                 appeals_path=app_path,
                 ground_truth_path=gt_path,
-                departments=self.departments,
+                departments=eval_depts,
             )
             self.last_eval = report
             return report

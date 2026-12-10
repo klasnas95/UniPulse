@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  ExternalLink,
   GitMerge,
   Loader2,
   Send,
@@ -9,6 +10,22 @@ import {
   X,
 } from 'lucide-react';
 import type { AppealRecord, Department, IncidentCard } from '../types';
+
+const ROLE_LABELS: Record<string, string> = {
+  student: 'студент',
+  teacher: 'преподаватель',
+  staff: 'сотрудник',
+};
+
+const CHANNEL_LABELS: Record<string, string> = {
+  telegram: 'Telegram',
+  miniapp: 'Mini App',
+  web: 'Веб-форма',
+  web_form: 'веб-форма',
+  mobile_form: 'моб. форма',
+  email: 'почта',
+  staff_intake: 'приёмная',
+};
 
 interface Props {
   card: IncidentCard;
@@ -87,9 +104,19 @@ export const IncidentInspector: React.FC<Props> = ({
   }, [card.incident_id, card.operator_note]);
 
   const sev = SEV_LABELS[card.severity];
+  const deptObj = departments.find((d) => d.name === card.department);
+  const deptSourceUrls = (deptObj?.source_url || '')
+    .split(/[;\s]+/)
+    .map((u) => u.trim())
+    .filter((u) => u.startsWith('http://') || u.startsWith('https://'));
   const locationText = [
     card.building,
-    card.room ? (/^\d/.test(card.room) ? `ауд. ${card.room}` : card.room) : null,
+    card.room &&
+    !(card.building && !/^\d/.test(card.room) && card.building.toLowerCase().includes(card.room.toLowerCase()))
+      ? /^\d/.test(card.room)
+        ? `ауд. ${card.room}`
+        : card.room
+      : null,
   ]
     .filter(Boolean)
     .join(', ');
@@ -180,6 +207,34 @@ export const IncidentInspector: React.FC<Props> = ({
           <div className="text-xs font-medium text-ink-400">Следующий шаг</div>
           <div className="mt-1 text-sm font-semibold text-ink-950">{card.next_step}</div>
           <p className="mt-1.5 text-xs leading-relaxed text-ink-500">{card.recommended_action}</p>
+          {(deptObj?.related_units || deptSourceUrls.length > 0) && (
+            <div className="mt-3 space-y-1 border-t border-paper-200 pt-2.5 text-[11px] text-ink-500">
+              {deptObj?.related_units && (
+                <div>
+                  <span className="font-medium text-ink-700">Смежные службы:</span>{' '}
+                  {deptObj.related_units}
+                </div>
+              )}
+              {deptSourceUrls.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {deptSourceUrls.map((url, idx) => (
+                    <a
+                      key={url}
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-signal-600 hover:underline"
+                    >
+                      {idx === 0
+                        ? `Профиль подразделения на chesu.ru (${deptObj?.department_id})`
+                        : 'Структура ЧГУ'}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="bg-paper-50/70 p-5">
@@ -391,8 +446,14 @@ export const IncidentInspector: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-ink-400">
                   <span className="font-semibold text-ink-900">{a.id}</span>
                   <span>{a.date}</span>
-                  {a.channel === 'telegram' && <span className="text-signal-600">Telegram</span>}
-                  {a.channel === 'web' && <span className="text-signal-600">Веб-форма</span>}
+                  {a.author_role && ROLE_LABELS[a.author_role] && (
+                    <span className="font-sans text-ink-600">{ROLE_LABELS[a.author_role]}</span>
+                  )}
+                  {a.channel && CHANNEL_LABELS[a.channel] && (
+                    <span className={a.channel === 'telegram' || a.channel === 'miniapp' || a.channel === 'web' ? 'text-signal-600' : 'text-ink-400'}>
+                      {CHANNEL_LABELS[a.channel]}
+                    </span>
+                  )}
                   {(a.entities.building_source === 'text' || a.entities.room_source === 'text') && (
                     <span>локация из текста</span>
                   )}

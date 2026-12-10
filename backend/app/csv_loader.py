@@ -29,6 +29,8 @@ COLUMN_ALIASES: dict[str, list[str]] = {
     ],
     "building": ["корпус", "building", "здание", "объект", "локация", "место", "кампус"],
     "room": ["аудитория", "room", "кабинет", "класс", "помещение", "комната", "ауд", "каб"],
+    "channel": ["channel", "канал", "источник"],
+    "author_role": ["author_role", "role", "роль", "автор"],
 }
 
 
@@ -129,13 +131,26 @@ def load_appeals_csv(
             if mapping["room"]
             else ""
         )
+        rec_channel = (
+            str(row[mapping["channel"]]).strip()
+            if mapping.get("channel") and str(row[mapping["channel"]]).strip()
+            else "csv"
+        )
+        rec_role = (
+            str(row[mapping["author_role"]]).strip()
+            if mapping.get("author_role")
+            else ""
+        )
         records.append(
             {
                 "id": rec_id,
                 "date": _normalize_date(rec_date),
+                "created_at": rec_date,
                 "text": text_val,
                 "building": rec_building,
                 "room": rec_room,
+                "channel": rec_channel,
+                "author_role": rec_role,
             }
         )
 
@@ -174,16 +189,28 @@ def load_departments_csv(source: Path | bytes) -> list[Department]:
     df.columns = [str(c).strip() for c in df.columns]
     cols = list(df.columns)
 
-    name_col = _match_column(cols, ["name", "подразделение", "отдел", "служба", "department"])
-    zone_col = _match_column(cols, ["zone", "зона", "ответственность", "описание", "зоны ответственности"])
+    name_col = _match_column(cols, ["department_name", "name", "подразделение", "отдел", "служба", "department"])
+    zone_col = _match_column(cols, ["responsibilities", "zone", "зона", "ответственность", "описание", "зоны ответственности"])
+    scope_col = _match_column(cols, ["official_scope_summary", "scope", "функции"])
     cat_col = _match_column(cols, ["categories", "категории", "категория", "темы"])
     kw_col = _match_column(cols, ["keywords", "ключевые слова", "теги"])
     id_col = _match_column(cols, ["department_id", "id", "код"])
     sla_col = _match_column(cols, ["sla_hours", "sla", "срок"])
     contact_col = _match_column(cols, ["contact_channel", "контакт", "email", "почта"])
+    related_col = _match_column(cols, ["related_units", "смежные", "связанные"])
+    url_col = _match_column(cols, ["source_url", "url", "ссылка"])
+    verif_col = _match_column(cols, ["verification_note", "примечание", "note"])
 
     if not name_col:
         name_col = cols[0]
+
+    import re
+
+    stop_kw = {
+        "при", "для", "или", "по", "на", "в", "во", "и", "с", "со", "не", "к", "о", "об", "из", "за",
+        "уточнить", "совместно", "необходимости", "вопросы", "общие", "организация", "сопровождение",
+        "работы", "работе", "деятельности", "подразделение", "отдел", "управление", "университете",
+    }
 
     departments: list[Department] = []
     for i, row in df.iterrows():
@@ -191,15 +218,39 @@ def load_departments_csv(source: Path | bytes) -> list[Department]:
         if not name:
             continue
         dept_id = str(row[id_col]).strip() if id_col and str(row[id_col]).strip() else f"DEPT-{i + 1}"
-        zone = str(row[zone_col]).strip() if zone_col else name
+        zone_main = str(row[zone_col]).strip() if zone_col else name
+        scope_extra = str(row[scope_col]).strip() if scope_col else ""
+        zone = f"{zone_main} {scope_extra}".strip() if scope_extra and scope_extra not in zone_main else zone_main
+
         raw_cats = str(row[cat_col]).strip() if cat_col else ""
         categories = [c.strip() for c in raw_cats.replace(";", "|").split("|") if c.strip()]
+        if not categories and zone_main:
+            # Берём только содержательные формулировки (без служебных оговорок «при необходимости...»)
+            clean_zone = re.split(r"(?i)(?:при\s+необходимости|по\s+мелким|совместно\s+с|первичное\s+обращение)", zone_main)[0]
+            cats_split = [p.strip(" .;") for p in re.split(r"[;,.]", clean_zone) if len(p.strip()) >= 5]
+            categories = cats_split[:5] or [name]
+
         raw_kws = str(row[kw_col]).strip() if kw_col else ""
         keywords = [k.strip().lower() for k in raw_kws.replace(";", ",").split(",") if k.strip()]
+        if not keywords:
+            # Автоматически извлекаем ключевые слова из responsibilities + official_scope_summary (важно для v2!)
+            tokens = re.findall(r"[а-яёa-z0-9\-]{4,}", f"{name} {zone}".lower())
+            seen_kw: set[str] = set()
+            for tok in tokens:
+                stem = tok[:7] if len(tok) > 8 else tok
+                if tok in stop_kw or stem in stop_kw or tok.startswith("d0") or tok.startswith("d1"):
+                    continue
+                if tok not in seen_kw:
+                    seen_kw.add(tok)
+                    keywords.append(tok)
+
         sla = 24
         if sla_col and str(row[sla_col]).strip().isdigit():
             sla = int(str(row[sla_col]).strip())
         contact = str(row[contact_col]).strip() if contact_col else ""
+        related = str(row[related_col]).strip() if related_col else ""
+        src_url = str(row[url_col]).strip() if url_col else ""
+        verif_note = str(row[verif_col]).strip() if verif_col else ""
 
         departments.append(
             Department(
@@ -207,9 +258,12 @@ def load_departments_csv(source: Path | bytes) -> list[Department]:
                 name=name,
                 zone=zone,
                 categories=categories or [name],
-                keywords=keywords,
+                keywords=keywords[:30],
                 sla_hours=sla,
                 contact_channel=contact,
+                related_units=related,
+                source_url=src_url,
+                verification_note=verif_note,
             )
         )
 

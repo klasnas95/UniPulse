@@ -130,12 +130,17 @@ def build_extractive_card(
         if evidence.matched_building:
             loc_parts.append(evidence.matched_building)
         if evidence.matched_room:
-            room_label = (
-                f"ауд. {evidence.matched_room}"
-                if evidence.matched_room[0].isdigit()
-                else evidence.matched_room
-            )
-            loc_parts.append(room_label)
+            if not (
+                evidence.matched_building
+                and not evidence.matched_room[0].isdigit()
+                and evidence.matched_room.lower() in evidence.matched_building.lower()
+            ):
+                room_label = (
+                    f"ауд. {evidence.matched_room}"
+                    if evidence.matched_room[0].isdigit()
+                    else evidence.matched_room
+                )
+                loc_parts.append(room_label)
         loc_str = f" — {', '.join(loc_parts)}" if loc_parts else ""
         title = f"{main_svc}{loc_str}"
 

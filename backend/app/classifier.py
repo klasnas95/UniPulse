@@ -100,26 +100,152 @@ class DepartmentClassifier:
     @staticmethod
     def _entity_dept_bonus(appeal: AppealRecord, dept: Department, services_low: str) -> float:
         dept_low = f"{dept.name} {dept.zone}".lower()
+        text_low = appeal.text_masked.lower()
         bonus = 0.0
         b = (appeal.entities.building or "").lower()
         r = (appeal.entities.room or "").lower()
 
         if "общежити" in b and "общежити" in dept_low:
-            bonus += 0.16
-        if ("столов" in r or "буфет" in r) and ("питани" in dept_low or "столов" in dept_low):
-            bonus += 0.14
+            bonus += 0.22
+        elif "общежити" in dept_low and b and "общежити" not in b and "яшина" not in b and "общежит" not in text_low and "общаг" not in text_low:
+            # Никогда не отправляем поломки учебных корпусов в Общежитие!
+            bonus -= 0.35
+        if ("столов" in b or "пищеблок" in b or "столов" in r or "буфет" in r) and (
+            "питани" in dept_low or "столов" in dept_low
+        ):
+            bonus += 0.22
+        if ("библиотек" in b or "библиотека" in services_low) and "библиотек" in dept_low:
+            bonus += 0.22
         if ("калитк" in r or "двор" in r) and ("безопасност" in dept_low or "пропуск" in dept_low):
-            bonus += 0.10
+            bonus += 0.12
+
+        # Точечное разведение смежных официальных отделов ЧГУ (D01–D14)
+        # 1. Выплаты/перечисления стипендий (D13 Бухгалтерия) vs назначение/сроки матпомощи (D05 Соцработа)
+        if "материальная помощь" in services_low or any(
+            w in text_low for w in ("матпомощ", "материальн", "заявлений на помощь", "социальной стипендии", "соцстипенд")
+        ):
+            if "воспитательн" in dept_low and "назначени" in dept_low:
+                bonus += 0.26
+        elif "стипендия / выплаты" in services_low or any(
+            w in text_low for w in ("перечислен", "не пришла", "не поступи", "на карту", "банковском приложении", "нет поступления")
+        ):
+            if "бухгалтер" in dept_low or "фактического перечисления" in dept_low:
+                bonus += 0.26
+
+        # 2. Вход в UComplex / ошибки форм и файлов в ЛК (D11) vs локальная сеть / проектор / ПК (D12)
+        is_ucomplex_err = any(
+            w in text_low
+            for w in (
+                "ucomplex",
+                "юкомплекс",
+                "личного кабинета",
+                "личном кабинете",
+                "авторизац",
+                "окно входа",
+                "вход в кабинет",
+                "крутится вход",
+                "пароль",
+                "форма регистрации",
+                "пустая страница",
+                "файл из раздела дисциплины не открывается",
+            )
+        )
+        if (
+            is_ucomplex_err
+            and "справк" not in text_low
+            and "расписание" not in services_low
+            and "инициативы / среда" not in services_low
+            and not (r and r[0].isdigit())
+        ):
+            if "автоматизирован" in dept_low or "ucomplex" in dept_low:
+                bonus += 0.28
+        elif (
+            "расписание" not in services_low
+            and any(
+                w in text_low
+                for w in ("проектор", "слайд", "презентац", "нет сигнала", "экран синий", "экран пустой", "интернет", "интерент", "сеть", "связ", "потеряли подключение", "среда разработки", "редактор кода", "ide", "компьютер", "рабочая станция", "рабочий стол")
+            )
+        ):
+            if "телекоммуникац" in dept_low or "технического обеспечения" in dept_low:
+                bonus += 0.24
+
+        # 3. Учебный процесс: расписание / зачеты / задания / методички (D03) vs справки / перевод / академ (D04)
+        is_lk_file_tech_error = is_ucomplex_err and any(
+            w in text_low for w in ("не открыва", "не загружа", "возвращает ошибку", "выдает ошибку")
+        )
+        if (
+            not is_lk_file_tech_error
+            and (
+                "расписание" in services_low
+                or "учебные материалы" in services_low
+                or any(
+                    w in text_low
+                    for w in (
+                        "конфликт времени",
+                        "зачет",
+                        "зачёт",
+                        "аттестац",
+                        "файл задания",
+                        "задание по бд",
+                        "задание по базам",
+                        "методичк",
+                        "лабораторн",
+                        "инструкци",
+                        "перенос",
+                        "перенесли",
+                        "первой пары",
+                        "первая пара",
+                        "на стенде",
+                        "разное время начала",
+                    )
+                )
+            )
+        ):
+            if "учебно-методическ" in dept_low or "расписан" in dept_low:
+                bonus += 0.26
+        if any(w in text_low for w in ("справк", "перевод", "перевестись", "академ", "восстановлен")):
+            if "студенческих кадров" in dept_low:
+                bonus += 0.24
+
+        # 4. Хозяйственный ремонт в учебных корпусах (D02)
+        if (
+            "уборка / благоустройство" in services_low
+            or any(
+                w in text_low
+                for w in ("протек", "капает", "лужа", "дверь", "ручка двери", "ступеньк", "жалюзи", "доску", "урн", "мусор", "розетк", "лампа", "радиатор", "отоплен", "сквозняк", "створк", "стул", "парт")
+            )
+        ) and "общежити" not in b and "инициативы / среда" not in services_low:
+            if "капитального ремонта" in dept_low or "текущий ремонт" in dept_low:
+                bonus += 0.24
+
+        # 5. Наука (D08) vs студенческие инициативы (D10) vs проектные команды (D14)
+        if any(w in text_low for w in ("конференци", "семинар", "тезис", "научн", "сертификат")):
+            if "научно-исследователь" in dept_low or "научн" in dept_low:
+                bonus += 0.24
+        is_project_catalog = any(
+            w in text_low for w in ("каталог студенческих проектов", "проектных команд", "контактами команд", "проектная деятельность")
+        )
+        if is_project_catalog:
+            if "организации проектной деятельности" in dept_low or "каталог проектов" in dept_low:
+                bonus += 0.28
+        elif "инициативы / среда" in services_low:
+            if "общие студенческие инициативы" in dept_low or ("управление по воспитательной" in dept_low and "инициатив" in dept_low):
+                bonus += 0.28
 
         svc_hints = [
             ("ucomplex", "ucomplex"),
             ("wi-fi", "wi-fi"),
+            ("интернет", "интернет"),
             ("проектор", "проектор"),
             ("компьютер", "компьютер"),
             ("отопление", "отопление"),
-            ("протечка", "сантехник"),
+            ("электричество", "свет"),
+            ("мебель", "мебель"),
+            ("водоснабжение", "вода"),
+            ("протечка", "ремонт"),
             ("расписание", "расписание"),
             ("справки", "справк"),
+            ("перевод", "перевод"),
             ("турникеты", "турникет"),
             ("уличное освещение", "освещение территории"),
             ("стипендия", "стипенди"),
@@ -130,4 +256,4 @@ class DepartmentClassifier:
         for svc_key, dept_key in svc_hints:
             if svc_key in services_low and dept_key in dept_low:
                 bonus += 0.12
-        return min(0.24, bonus)
+        return min(0.32, bonus)

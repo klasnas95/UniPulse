@@ -46,28 +46,28 @@ interface ChatBubble {
 }
 
 const BUILDINGS = [
-  'Главный корпус',
-  'Корпус 1',
-  'Корпус 2',
-  'Корпус 3',
-  'Корпус 4',
-  'Общежитие №1',
-  'Общежитие №2',
+  'Учебный корпус, б-р Дудаева, 17',
+  'Учебный корпус №1, ул. А. Шерипова, 32',
+  'Учебный корпус №2, ул. А. Шерипова, 32',
+  'Общежитие, ул. Льва Яшина, 31',
+  'Библиотека, ул. А. Шерипова, 32',
+  'Столовая, б-р Дудаева, 17',
+  'Пищеблок, ул. Субры Кишиевой (Киевская), 33',
 ];
 
 const QUICK_CATEGORIES = [
-  { label: 'Интернет / Сайт', prefix: 'Не работает интернет / не открывается сайт: ' },
-  { label: 'Отопление', prefix: 'Холодно в аудитории / не греют батареи: ' },
-  { label: 'Электричество', prefix: 'Нет света / не работают розетки или ПК: ' },
+  { label: 'Интернет / UComplex', prefix: 'Не работает интернет или UComplex: ' },
+  { label: 'Отопление / Окна', prefix: 'Холодно в аудитории / не греют радиаторы или сломано окно: ' },
+  { label: 'Свет / Розетки', prefix: 'Не горят лампы или сломана розетка: ' },
   { label: 'Проектор / ПК', prefix: 'Не работает проектор или компьютер: ' },
-  { label: 'Турникеты', prefix: 'Сбой турникетов / очередь на входе: ' },
-  { label: 'Вода / АХЧ', prefix: 'Проблема с водой / сантехникой: ' },
+  { label: 'Справки / Расписание', prefix: 'Вопрос по справкам или расписанию: ' },
+  { label: 'Столовая / Общежитие', prefix: 'Проблема в столовой или общежитии: ' },
 ];
 
 const CHAT_SUGGESTIONS = [
   'Что и где сейчас не так?',
-  'Какие проблемы во 2 корпусе?',
-  'В 305 кабинете не открывается сайт Google',
+  'Какие проблемы на б-р Дудаева, 17?',
+  'В 3-21 на Дудаева не открывается UComplex',
 ];
 
 function renderBold(text: string): React.ReactNode {
@@ -630,7 +630,17 @@ export const TelegramMiniApp: React.FC = () => {
             {sortedIncidents.map((inc) => {
               const isOpen = expandedId === inc.incident_id;
               const isConfirmed = confirmedIds.has(inc.incident_id);
-              const loc = [inc.building, inc.room ? `ауд. ${inc.room}` : null].filter(Boolean).join(' · ');
+              const loc = [
+                inc.building,
+                inc.room &&
+                !(inc.building && !/^\d/.test(inc.room) && inc.building.toLowerCase().includes(inc.room.toLowerCase()))
+                  ? /^\d/.test(inc.room)
+                    ? `ауд. ${inc.room}`
+                    : inc.room
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ');
 
               return (
                 <article
@@ -665,12 +675,12 @@ export const TelegramMiniApp: React.FC = () => {
                       {inc.title}
                     </h3>
 
-                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-ink-400">
-                      <span className="inline-flex items-center gap-1">
-                        <MapPin className="h-3 w-3" />
-                        {loc || 'Весь университет'}
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-ink-400">
+                      <span className="inline-flex min-w-0 items-center gap-1">
+                        <MapPin className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{loc || 'Весь университет'}</span>
                       </span>
-                      <span className="inline-flex items-center gap-1 font-mono">
+                      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono">
                         {inc.date_last}
                         {isOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                       </span>

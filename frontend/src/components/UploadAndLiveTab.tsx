@@ -10,16 +10,16 @@ interface Props {
 
 const QUICK_LIVE_SAMPLES = [
   {
-    label: 'Сбой сети в ауд. 305 (+ПДн)',
-    text: 'На третьей паре в кабинете 305 снова пропала сеть и не открывается UComplex! Мой номер +7 928 555-01-42, Иванов Алексей Петрович',
+    label: 'Сбой сети в ауд. 3-21 (+ПДн)',
+    text: 'На паре в 3-21 корпуса на Дудаева снова не открывается UComplex и онлайн-тест! Мой номер +7 928 555-01-42, Иванов Алексей Петрович',
   },
   {
-    label: 'Холодные батареи в ауд. 412',
-    text: 'В 412 аудитории Главного корпуса совсем ледяные батареи, сидим в куртках',
+    label: 'Холодно в ауд. 3-21 (Дудаева)',
+    text: 'В 3-21 учебного корпуса на бульваре Дудаева 17 совсем холодные радиаторы, сидим в куртках',
   },
   {
-    label: 'Очередь на турникетах',
-    text: 'На центральном входе в Главный корпус не работают три турникета, огромная давка перед парой',
+    label: 'Очередь в столовой на Дудаева',
+    text: 'На большой перемене в столовой на б-р Дудаева 17 очередь до входа, не успеваем на пару',
   },
 ];
 
@@ -61,7 +61,10 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
     }
   };
 
-  const handlePreset = async (preset: 'demo' | 'holdout' | 'holdout_cp1251', label: string) => {
+  const handlePreset = async (
+    preset: 'chgu_v2' | 'demo' | 'holdout' | 'holdout_cp1251',
+    label: string,
+  ) => {
     setLoading(true);
     setError(null);
     try {
@@ -163,7 +166,16 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
 
         <div className="mt-5 border-t border-paper-200 pt-4">
           <div className="text-xs font-medium text-ink-500">Готовые проверочные наборы:</div>
-          <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => handlePreset('chgu_v2', 'Официальный ЧГУ v2 (500)')}
+              className="rounded-lg border border-signal-500/40 bg-signal-50/40 px-3 py-2 text-left text-xs transition hover:border-signal-600"
+            >
+              <div className="font-semibold text-ink-950">Официальный ЧГУ v2</div>
+              <div className="font-mono text-[11px] text-signal-600">500 обр. · 14 отделов</div>
+            </button>
             <button
               type="button"
               disabled={loading}

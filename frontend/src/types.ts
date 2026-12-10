@@ -6,6 +6,9 @@ export interface Department {
   keywords: string[];
   sla_hours: number;
   contact_channel: string;
+  related_units?: string;
+  source_url?: string;
+  verification_note?: string;
 }
 
 export interface ExtractedEntities {
@@ -22,10 +25,12 @@ export interface ExtractedEntities {
 export interface AppealRecord {
   id: string;
   date: string;
+  created_at?: string | null;
   text_masked: string;
   building_raw: string | null;
   room_raw: string | null;
   channel: string;
+  author_role?: string | null;
   pii_count: number;
   pii_types: Record<string, number>;
   entities: ExtractedEntities;

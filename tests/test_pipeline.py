@@ -174,3 +174,53 @@ def test_causal_clustering_links_building_level_internet_and_site() -> None:
     assert "B-2" in inc_b4.appeal_ids
     assert "B-3" not in inc_b4.appeal_ids
     assert "Причинно-следственная гипотеза" in inc_b4.evidence.causal_link_ru
+
+
+def test_official_chgu_v2_dataset_quality_and_traps() -> None:
+    """Проверка реального официального датасета ЧГУ v2 (500 обращений, 14 подразделений, все ловушки)."""
+    from backend.app.config import DATA_DIR
+    from backend.app.csv_loader import load_appeals_csv, load_departments_csv
+
+    appeals_path = DATA_DIR / "UniPulse_CHGU_appeals_v2.csv"
+    depts_path = DATA_DIR / "UniPulse_CHGU_departments_v2.csv"
+    assert appeals_path.exists() and depts_path.exists()
+
+    depts = load_departments_csv(depts_path)
+    records, meta = load_appeals_csv(appeals_path)
+    assert len(depts) == 14
+    assert len(records) == 500
+    assert any("chesu.ru" in d.source_url for d in depts)
+
+    pipeline = UniPulsePipeline(LLMSettings(provider="extractive_fallback"))
+    res = pipeline.analyze(records, depts, appeals_path.name, csv_meta=meta, use_llm=False, use_ner=True)
+
+    # 0 ложных маскирований улиц ЧГУ (Дудаева, Яшина, Шерипова, Кишиевой)
+    assert res.summary.pii_total_redacted == 0
+    assert res.summary.recovered_locations_count >= 50
+
+    # Ловушка ауд. 3-21: интернет + UComplex вместе с причинно-следственной гипотезой,
+    # а холод в 3-21 — отдельно; одиночная парта и личный Bluetooth — одиночные!
+    inc_321_net = next((c for c in res.incidents if "UP-0299" in c.appeal_ids), None)
+    inc_321_heat = next((c for c in res.incidents if "UP-0256" in c.appeal_ids), None)
+    assert inc_321_net is not None and inc_321_heat is not None
+    assert inc_321_net.incident_id != inc_321_heat.incident_id
+    assert "UP-0301" in inc_321_net.appeal_ids  # UComplex в 3-21
+    assert "UP-0308" in inc_321_net.appeal_ids  # опечатка «интерент»
+    assert "UP-0463" in inc_321_net.appeal_ids  # «потеряли подключение»
+    assert "Причинно-следственная гипотеза" in inc_321_net.evidence.causal_link_ru
+    assert "телекоммуникац" in inc_321_net.department.lower()
+    assert "капитального ремонта" in inc_321_heat.department.lower()
+
+    singleton_ids = {s.id for s in res.singletons}
+    assert "UP-0168" in singleton_ids  # одна парта в 3-21
+    assert "UP-0203" in singleton_ids  # личный Bluetooth в 3-21
+
+    # Общевузовский UComplex (D11), выплаты стипендий (D13), матпомощь (D05), инициативы (D10)
+    inc_ucomplex = next((c for c in res.incidents if "UP-0271" in c.appeal_ids), None)
+    inc_stipend = next((c for c in res.incidents if "UP-0041" in c.appeal_ids), None)
+    inc_mathelp = next((c for c in res.incidents if "UP-0467" in c.appeal_ids), None)
+    assert inc_ucomplex is not None and inc_ucomplex.scope == "campus_systemic"
+    assert "автоматизирован" in inc_ucomplex.department.lower()
+    assert inc_stipend is not None and inc_stipend.appeals_count >= 22
+    assert "бухгалтер" in inc_stipend.department.lower()
+    assert inc_mathelp is not None and "воспитательн" in inc_mathelp.department.lower()

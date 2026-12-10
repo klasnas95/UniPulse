@@ -69,6 +69,18 @@ class UniPulsePipeline:
         pii_by_type: Counter[str] = Counter()
         recovered_locations = 0
 
+        # Адаптивная унификация корпусов (если CSV использует полные адреса ЧГУ вроде «Учебный корпус №2, ул. А. Шерипова, 32»)
+        csv_buildings = {rec.get("building", "").strip() for rec in raw_records if rec.get("building", "").strip()}
+        bldg_aliases: dict[str, str] = {}
+        for cb in csv_buildings:
+            cbl = cb.lower()
+            if "корпус №1" in cbl or "корпус 1" in cbl:
+                bldg_aliases["Корпус 1"] = cb
+            if "корпус №2" in cbl or "корпус 2" in cbl:
+                bldg_aliases["Корпус 2"] = cb
+            if "общежити" in cbl:
+                bldg_aliases["Общежитие №1"] = cb
+
         for rec in raw_records:
             masked, matches = self.pii_shield.redact(rec["text"], use_ner=use_ner)
             local_pii: Counter[str] = Counter(m.entity_type for m in matches)
@@ -79,6 +91,8 @@ class UniPulsePipeline:
                 csv_building=rec.get("building") or None,
                 csv_room=rec.get("room") or None,
             )
+            if entities.building in bldg_aliases:
+                entities.building = bldg_aliases[entities.building]
             if entities.building_source == "text" or entities.room_source == "text":
                 recovered_locations += 1
 
@@ -86,10 +100,12 @@ class UniPulsePipeline:
                 AppealRecord(
                     id=rec["id"],
                     date=rec.get("date") or "2026-12-10",
+                    created_at=rec.get("created_at") or "",
                     text_masked=masked,
                     building_raw=rec.get("building") or None,
                     room_raw=rec.get("room") or None,
                     channel=rec.get("channel") or "csv",
+                    author_role=rec.get("author_role") or "",
                     pii_count=len(matches),
                     pii_types=dict(local_pii),
                     entities=entities,

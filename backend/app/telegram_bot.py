@@ -39,8 +39,8 @@ router = Router()
 USER_CHAT_HISTORY: dict[int, list[dict[str, str]]] = {}
 
 DEMO_EXAMPLES = {
-    "demo_causal_305": "На четвёртой паре в кабинете 305 не открывается сайт Google и онлайн-тест! Мой тел +7 928 555-01-23",
-    "demo_heat": "В 412 аудитории Главного корпуса батареи совсем ледяные, студенты сидят в куртках",
+    "demo_causal_305": "На паре в 3-21 корпуса на б-р Дудаева 17 не открывается UComplex и онлайн-тест! Мой тел +7 928 555-01-23",
+    "demo_heat": "В 3-21 учебного корпуса на б-р Дудаева 17 совсем холодные радиаторы, студенты сидят в куртках",
 }
 
 
@@ -64,7 +64,7 @@ def _main_keyboard() -> InlineKeyboardMarkup:
             )
         ])
     rows.append([InlineKeyboardButton(text="🤖 Спросить ИИ: что и где не так?", callback_data="ask_overview")])
-    rows.append([InlineKeyboardButton(text="⚡ Тест сбоя: не открывается сайт в 305", callback_data="demo_causal_305")])
+    rows.append([InlineKeyboardButton(text="⚡ Тест сбоя: не открывается UComplex в 3-21", callback_data="demo_causal_305")])
     rows.append([InlineKeyboardButton(text="📄 PDF-отчёт (/report)", callback_data="get_report")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

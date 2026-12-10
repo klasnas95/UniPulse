@@ -139,11 +139,10 @@ class IncidentClusterer:
                     continue
                 low = a.text_masked.lower()
                 has_mass = any(m in low for m in MASS_SCOPE_MARKERS)
-                # Если в тексте явно упомянута одна аудитория (например «в 305-й не открывается UComplex»)
-                # и нет маркеров массовости — оставляем на локальный уровень!
+                # Если в тексте явно упомянута одна конкретная аудитория (например «в 3-21 не открывается UComplex»)
+                # и нет явных маркеров общевузовского сбоя — строго оставляем на локальный уровень!
                 if _is_numeric_room(a.entities.room) and not has_mass:
-                    # Но если в одном и том же коротком окне много разных комнат — ниже проверим!
-                    pass
+                    continue
                 candidates.append(i)
 
             if len(candidates) < 5:
@@ -304,10 +303,12 @@ class IncidentClusterer:
                 d = 1.0 - sem
 
                 # 1. Разные подразделения → штраф (ИСКЛЮЧЕНИЕ: единая причинная связь в одной аудитории,
-                #    например «выбило свет (АХЧ)» → «не включаются ПК/проектор (ИТ)» в той же комнате!)
+                #    ИЛИ очень близкие по смыслу жалобы в том же месте в пределах 2 дней при смежных отделах)
                 if ai.department != aj.department:
                     if same_room and shared_causal and gap <= 3:
                         d += 0.05
+                    elif no_loc_conflict and gap <= 2 and sem >= 0.62 and (not svc_i or not svc_j or (svc_i & svc_j) or shared_causal):
+                        d += 0.14
                     else:
                         d += 0.55
 
@@ -356,7 +357,7 @@ class IncidentClusterer:
                         d -= 0.08
                 elif svc_i and svc_j:
                     if svc_i & svc_j:
-                        d -= 0.07
+                        d -= 0.14 if (same_building and gap == 0 and ai.department == aj.department) else 0.07
                     else:
                         d += 0.28
 
@@ -426,14 +427,27 @@ class IncidentClusterer:
 
         b_counts = Counter(a.entities.building for a in appeals if a.entities.building)
         r_counts = Counter(a.entities.room for a in appeals if a.entities.room)
-        matched_building = b_counts.most_common(1)[0][0] if b_counts else None
-        matched_room = r_counts.most_common(1)[0][0] if r_counts else None
+        matched_building = (
+            b_counts.most_common(1)[0][0]
+            if b_counts and (n == 1 or b_counts.most_common(1)[0][1] >= max(2, int(n * 0.25)))
+            else None
+        )
+        matched_room = (
+            r_counts.most_common(1)[0][0]
+            if r_counts and (n == 1 or r_counts.most_common(1)[0][1] >= max(2, int(n * 0.30)))
+            else None
+        )
 
         if scope == "campus_systemic":
             matched_building = None if len(b_counts) > 1 else matched_building
             matched_room = None
         elif scope == "building_systemic":
             matched_room = None if len(r_counts) > 1 else matched_room
+
+        # Не дублируем «Столовая, б-р Дудаева, 17, ауд. Столовая» и «Библиотека, ул. А. Шерипова, 32, ауд. Библиотека»
+        if matched_building and matched_room and not matched_room[0].isdigit():
+            if matched_room.lower() in matched_building.lower():
+                matched_room = None
 
         recovered = sum(
             1
@@ -456,7 +470,12 @@ class IncidentClusterer:
         elif scope == "building_systemic" and matched_building:
             parts.append(f"системный сбой по всему корпусу ({matched_building})")
         else:
-            loc_bits = [x for x in (matched_building, f"ауд. {matched_room}" if matched_room else None) if x]
+            room_fmt = (
+                f"ауд. {matched_room}"
+                if matched_room and matched_room[0].isdigit()
+                else matched_room
+            )
+            loc_bits = [x for x in (matched_building, room_fmt) if x]
             if loc_bits:
                 parts.append(f"общая локация: {', '.join(loc_bits)}")
         if recovered:
@@ -478,7 +497,7 @@ class IncidentClusterer:
                 f"Причинно-следственная гипотеза: недоступность сайтов или UComplex{loc_lbl} "
                 f"вероятно вызвана отсутствием интернета/сети в той же локации."
             )
-        elif ("Электричество / Свет" in all_services) and (all_services & {"Компьютеры", "Проектор"}):
+        elif ("Электричество / Свет" in all_services) and (all_services & {"ПО / Компьютеры", "Компьютеры", "Проектор"}):
             loc_lbl = f" в ауд. {matched_room}" if matched_room else ""
             causal_link_ru = (
                 f"Причинно-следственная гипотеза: отказ компьютеров/проектора{loc_lbl} "

@@ -14,6 +14,9 @@ class Department(BaseModel):
     keywords: list[str] = Field(default_factory=list)
     sla_hours: int = 24
     contact_channel: str = ""
+    related_units: str = ""
+    source_url: str = ""
+    verification_note: str = ""
 
 
 class PIIMatch(BaseModel):
@@ -42,6 +45,7 @@ class AppealRecord(BaseModel):
     building_raw: str | None = None
     room_raw: str | None = None
     channel: str = "csv"
+    author_role: str = ""
     pii_count: int = 0
     pii_types: dict[str, int] = Field(default_factory=dict)
     entities: ExtractedEntities = Field(default_factory=ExtractedEntities)
