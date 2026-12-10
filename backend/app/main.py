@@ -143,6 +143,11 @@ def enrich_top_incidents(limit: int = Query(default=8, ge=1, le=25)) -> dict[str
     return res.model_dump()
 
 
+@app.post("/api/analysis/deep-link")
+def deep_causal_link() -> dict[str, Any]:
+    return state.run_deep_causal_link()
+
+
 @app.post("/api/analyst/chat")
 def analyst_chat(req: AnalystChatRequest) -> dict[str, Any]:
     return state.ask_analyst(req).model_dump()

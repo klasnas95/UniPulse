@@ -9,8 +9,10 @@ from typing import Any
 from concurrent.futures import ThreadPoolExecutor
 
 from .config import DATA_DIR, AppConfig, load_config
+from .clusterer import IncidentClusterer, _is_numeric_room
 from .csv_loader import load_appeals_csv, load_departments_csv
 from .evaluator import evaluate_on_dataset
+from .llm_service import build_extractive_card
 from .models import (
     AnalysisResult,
     AnalystChatRequest,
@@ -262,3 +264,121 @@ class AppState:
             result=res,
             history=req.history,
         )
+
+    def run_deep_causal_link(self) -> dict[str, Any]:
+        """Запускает глубокий ИИ-поиск причинно-следственных связей и безопасно применяет валидные гипотезы."""
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+        discovery = self.pipeline.llm.discover_causal_links(res)
+        links = discovery.get("links", [])
+        provider_used = discovery.get("provider_used", "extractive_fallback")
+        applied: list[dict[str, str]] = []
+
+        if not links:
+            return {
+                "result": res.model_dump(),
+                "links_applied": 0,
+                "applied_links": [],
+                "provider_used": provider_used,
+                "latency_ms": discovery.get("latency_ms", 0),
+            }
+
+        with self._lock:
+            import numpy as np
+
+            for lk in links:
+                src_id, dst_id, reason = lk["source_id"], lk["target_id"], lk["reason_ru"]
+                inc_map = {c.incident_id: c for c in res.incidents}
+                sng_map = {a.id: a for a in res.singletons}
+
+                # Защита от конфликта разных числовых аудиторий
+                def _loc_of(item_id: str) -> tuple[str | None, str | None]:
+                    if item_id in inc_map:
+                        return inc_map[item_id].building, inc_map[item_id].room
+                    if item_id in sng_map:
+                        return sng_map[item_id].entities.building, sng_map[item_id].entities.room
+                    return None, None
+
+                b1, r1 = _loc_of(src_id)
+                b2, r2 = _loc_of(dst_id)
+                if b1 and b2 and b1 != b2:
+                    continue
+                if r1 and r2 and _is_numeric_room(r1) and _is_numeric_room(r2) and r1 != r2:
+                    continue
+
+                note = f"Причинно-следственная гипотеза ИИ ({provider_used}): {reason}"
+
+                # Случай 1: одиночное обращение → существующая карточка
+                if src_id in sng_map and dst_id in inc_map:
+                    app = sng_map[src_id]
+                    card = inc_map[dst_id]
+                    app.incident_id = card.incident_id
+                    card.appeal_ids.insert(0, app.id)
+                    card.appeals_count = len(card.appeal_ids)
+                    card.pii_redacted_in_cluster += app.pii_count
+                    card.evidence.causal_link_ru = note
+                    res.singletons = [x for x in res.singletons if x.id != app.id]
+                    applied.append(lk)
+                elif dst_id in sng_map and src_id in inc_map:
+                    app = sng_map[dst_id]
+                    card = inc_map[src_id]
+                    app.incident_id = card.incident_id
+                    card.appeal_ids.insert(0, app.id)
+                    card.appeals_count = len(card.appeal_ids)
+                    card.pii_redacted_in_cluster += app.pii_count
+                    card.evidence.causal_link_ru = note
+                    res.singletons = [x for x in res.singletons if x.id != app.id]
+                    applied.append(lk)
+                # Случай 2: два одиночных обращения образуют новый причинно-следственный инцидент
+                elif src_id in sng_map and dst_id in sng_map:
+                    a1, a2 = sng_map[src_id], sng_map[dst_id]
+                    inc_id = f"INC-{len(res.incidents) + 1:02d}"
+                    pair = [a1, a2]
+                    vecs = self.pipeline.embedder.encode([p.text_masked for p in pair], task="cluster")
+                    ev = IncidentClusterer.build_evidence(pair, np.matmul(vecs, vecs.T), scope="local")
+                    ev.causal_link_ru = note
+                    dept_obj = next((d for d in res.departments if d.name == a1.department), None)
+                    new_card = build_extractive_card(
+                        incident_id=inc_id,
+                        appeals=pair,
+                        evidence=ev,
+                        scope="local",
+                        department=a1.department,
+                        category=a1.category,
+                        dept_obj=dept_obj,
+                        mode_label=f"causal:{provider_used}",
+                    )
+                    a1.incident_id = inc_id
+                    a2.incident_id = inc_id
+                    res.singletons = [x for x in res.singletons if x.id not in {a1.id, a2.id}]
+                    res.incidents.insert(0, new_card)
+                    applied.append(lk)
+                # Случай 3: объединение двух карточек по причинно-следственной связи
+                elif src_id in inc_map and dst_id in inc_map:
+                    src_c, dst_c = inc_map[src_id], inc_map[dst_id]
+                    if src_c.appeals_count > dst_c.appeals_count:
+                        src_c, dst_c = dst_c, src_c
+                    merged_ids = list(dict.fromkeys(dst_c.appeal_ids + src_c.appeal_ids))
+                    dst_c.appeal_ids = merged_ids
+                    dst_c.appeals_count = len(merged_ids)
+                    dst_c.date_first = min(dst_c.date_first, src_c.date_first)
+                    dst_c.date_last = max(dst_c.date_last, src_c.date_last)
+                    dst_c.pii_redacted_in_cluster += src_c.pii_redacted_in_cluster
+                    dst_c.evidence.causal_link_ru = note
+                    for aid in src_c.appeal_ids:
+                        app = next((a for a in res.appeals if a.id == aid), None)
+                        if app is not None:
+                            app.incident_id = dst_c.incident_id
+                    res.incidents = [c for c in res.incidents if c.incident_id != src_c.incident_id]
+                    applied.append(lk)
+
+            if applied:
+                self.pipeline._refresh_summary_and_pulse(res)
+
+        return {
+            "result": res.model_dump(),
+            "links_applied": len(applied),
+            "applied_links": applied,
+            "provider_used": provider_used,
+            "latency_ms": discovery.get("latency_ms", 0),
+        }

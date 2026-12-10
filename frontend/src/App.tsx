@@ -5,6 +5,7 @@ import {
   Download,
   FileText,
   Gauge,
+  Link2,
   Loader2,
   Search,
   Settings,
@@ -37,11 +38,20 @@ const STATUS_SHORT: Record<IncidentCard['status'], string> = {
   rejected: 'отклонено',
 };
 
+function getInitialTab(): TabId {
+  const param = new URLSearchParams(window.location.search).get('tab');
+  if (param === 'pulse' || param === 'analyst' || param === 'upload' || param === 'eval' || param === 'settings') {
+    return param;
+  }
+  return 'pulse';
+}
+
 export function App() {
-  const [tab, setTab] = useState<TabId>('pulse');
+  const [tab, setTab] = useState<TabId>(getInitialTab);
   const [data, setData] = useState<AnalysisResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [enrichingAll, setEnrichingAll] = useState(false);
+  const [linkingCausal, setLinkingCausal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -168,6 +178,25 @@ export function App() {
     }
   };
 
+  const handleDeepCausalLink = async () => {
+    setLinkingCausal(true);
+    try {
+      const resp = await api.runDeepCausalLink();
+      setData(resp.result);
+      if (resp.links_applied > 0) {
+        showToast(
+          `ИИ (${resp.provider_used}) нашёл причинно-следственных связей: ${resp.links_applied}`,
+        );
+      } else {
+        showToast(`ИИ (${resp.provider_used}) проверил обращения — новых скрытых связей не найдено`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Ошибка поиска связей ИИ');
+    } finally {
+      setLinkingCausal(false);
+    }
+  };
+
   const handleDetach = async (incidentId: string, appealId: string) => {
     const updated = await api.detachAppeal(incidentId, appealId);
     setData(updated);
@@ -222,19 +251,35 @@ export function App() {
           {/* Тихие действия справа */}
           <div className="flex items-center gap-1.5">
             {data && tab === 'pulse' && (
-              <button
-                type="button"
-                disabled={enrichingAll}
-                onClick={handleEnrichAll}
-                className="hidden min-h-[34px] items-center gap-1.5 rounded-lg bg-ink-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-ink-800 disabled:opacity-50 sm:inline-flex"
-              >
-                {enrichingAll ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-300" />
-                ) : (
-                  <Sparkles className="h-3.5 w-3.5 text-teal-300" />
-                )}
-                ИИ-разбор
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={linkingCausal}
+                  onClick={handleDeepCausalLink}
+                  title="Найти причинно-следственные связи между обращениями через ИИ"
+                  className="hidden min-h-[34px] items-center gap-1.5 rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50 md:inline-flex"
+                >
+                  {linkingCausal ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-signal-500" />
+                  ) : (
+                    <Link2 className="h-3.5 w-3.5 text-signal-500" />
+                  )}
+                  Связи ИИ
+                </button>
+                <button
+                  type="button"
+                  disabled={enrichingAll}
+                  onClick={handleEnrichAll}
+                  className="hidden min-h-[34px] items-center gap-1.5 rounded-lg bg-ink-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-ink-800 disabled:opacity-50 sm:inline-flex"
+                >
+                  {enrichingAll ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-300" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-teal-300" />
+                  )}
+                  ИИ-разбор
+                </button>
+              </>
             )}
             <a
               href="/api/export/pdf"

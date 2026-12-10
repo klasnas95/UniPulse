@@ -155,3 +155,22 @@ def test_causal_clustering_links_no_internet_with_site_not_opening() -> None:
     assert inc_114 is not None
     assert "P-2" in inc_114.appeal_ids
     assert "электропитания" in inc_114.evidence.causal_link_ru
+
+
+def test_causal_clustering_links_building_level_internet_and_site() -> None:
+    """Проверяет причинную связку на уровне корпуса без номера аудитории: «нет интернета» + «не открывается сайт»."""
+    settings = LLMSettings(provider="extractive_fallback", pii_ner_model="")
+    pipeline = UniPulsePipeline(settings)
+    depts = load_departments_csv(DATA_DIR / "departments.csv")
+
+    records = [
+        {"id": "B-1", "date": "2026-12-10", "text": "В Корпусе 4 полностью не работает интернет", "building": "Корпус 4", "room": ""},
+        {"id": "B-2", "date": "2026-12-10", "text": "В четвёртом корпусе не открывается ни один сайт в браузере", "building": "", "room": ""},
+        {"id": "B-3", "date": "2026-12-10", "text": "В Корпусе 1 сломан стул в 108 аудитории", "building": "Корпус 1", "room": "108"},
+    ]
+    res = pipeline.analyze(records, depts, "causal_building.csv", use_llm=False, use_ner=False)
+    inc_b4 = next((c for c in res.incidents if "B-1" in c.appeal_ids), None)
+    assert inc_b4 is not None
+    assert "B-2" in inc_b4.appeal_ids
+    assert "B-3" not in inc_b4.appeal_ids
+    assert "Причинно-следственная гипотеза" in inc_b4.evidence.causal_link_ru

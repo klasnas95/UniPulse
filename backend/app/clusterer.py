@@ -344,8 +344,14 @@ class IncidentClusterer:
                         # Например: «нет интернета в 305» + «не открывается сайт/гугл/UComplex в 305»
                         # или «пропал свет в 114» + «не включаются ПК в 114»
                         d -= 0.22
+                    elif same_building and (ri is None and rj is None):
+                        # Например: «во 2 корпусе нет интернета» + «во 2 корпусе не открывается сайт»
+                        d -= 0.18
                     elif same_building and (svc_i & svc_j):
                         d -= 0.10
+                    elif same_building and (ri is None or rj is None) and (shared_causal & {"NET_CONNECTIVITY", "POWER_SUPPLY", "WATER_SUPPLY"}):
+                        # Например: «во 2 корпусе пропал интернет» + «в 204 ауд. 2 корпуса не грузится сайт»
+                        d -= 0.14
                     elif svc_i and svc_j and (svc_i != svc_j) and (ri is None and rj is None):
                         d -= 0.08
                 elif svc_i and svc_j:
@@ -379,14 +385,19 @@ class IncidentClusterer:
             triu = sub[np.triu_indices(len(grp), k=1)]
             avg_sem = float(np.mean(triu)) if len(triu) else 0.0
             if len(grp) == 2:
-                r0, r1 = appeals[grp[0]].entities.room, appeals[grp[1]].entities.room
+                a0, a1 = appeals[grp[0]], appeals[grp[1]]
+                r0, r1 = a0.entities.room, a1.entities.room
+                b0, b1 = a0.entities.building, a1.entities.building
                 same_num_room = bool(r0 and r1 and r0 == r1 and _is_numeric_room(r0))
+                same_bldg_no_room_conflict = bool(b0 and b1 and b0 == b1 and (not r0 or not r1 or r0 == r1))
                 shared_causal = bool(
-                    set(appeals[grp[0]].entities.causal_domains)
-                    & set(appeals[grp[1]].entities.causal_domains)
+                    set(a0.entities.causal_domains) & set(a1.entities.causal_domains)
                 )
                 if same_num_room and shared_causal:
                     if avg_sem < 0.36:
+                        continue
+                elif same_bldg_no_room_conflict and shared_causal:
+                    if avg_sem < 0.38:
                         continue
                 elif same_num_room:
                     if avg_sem < 0.54:

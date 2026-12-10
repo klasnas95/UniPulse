@@ -372,28 +372,26 @@ class LLMService:
         ]
 
         sys_prompt = (
-            "Ты ИИ-аналитик системы UniPulse (ЧГУ им. А.А. Кадырова). "
-            "Отвечай на вопросы проректора и аналитиков ТОЛЬКО по фактам из сводки ниже.\n"
-            "ПРАВИЛА:\n"
-            "1. Никогда не выдумывай обращения, цифры или аудитории.\n"
-            "2. Всегда ссылайся на ID инцидентов в квадратных скобках, например [INC-01].\n"
-            "3. Отвечай чётко, структурированно и коротко (по делу, на русском языке).\n"
-            "4. Напоминай при необходимости, что связи ИИ — гипотеза, требующая проверки."
+            "Ты ИИ-аналитик UniPulse (ЧГУ им. А.А. Кадырова). "
+            "Отвечай строго по фактам из сводки пользователя, без выдумок, коротко на русском, указывая ID вида [INC-01]."
         )
         context_block = (
-            f"Набор данных: {result.dataset_name}\n"
-            f"Всего обращений: {result.summary.total_appeals}, групп проблем: {result.summary.total_incidents}, "
-            f"единичных сигналов: {result.summary.singleton_appeals_count}, скрыто ПДн: {result.summary.pii_total_redacted}.\n\n"
-            f"Очаги по корпусам:\n" + ("\n".join(b_lines) or "Нет данных") + "\n\n"
-            f"Карточки проблем:\n" + ("\n".join(inc_lines) or "Нет выявленных инцидентов")
+            f"Набор: {result.dataset_name} | Обращений: {result.summary.total_appeals}, "
+            f"проблем: {result.summary.total_incidents}, одиночных: {result.summary.singleton_appeals_count}, "
+            f"скрыто ПДн: {result.summary.pii_total_redacted}.\n"
+            f"Корпуса:\n" + ("\n".join(b_lines[:8]) or "Нет данных") + "\n"
+            f"Проблемы:\n" + ("\n".join(inc_lines[:18]) or "Нет инцидентов")
         )
 
         messages: list[dict[str, str]] = [
-            {"role": "system", "content": sys_prompt + "\n\nДАННЫЕ:\n" + context_block}
+            {"role": "system", "content": sys_prompt}
         ]
-        for msg in (history or [])[-6:]:
+        for msg in (history or [])[-4:]:
             messages.append({"role": msg.role, "content": msg.content})
-        messages.append({"role": "user", "content": question})
+        messages.append({
+            "role": "user",
+            "content": f"СВОДКА ДАННЫХ:\n{context_block}\n\nВОПРОС ПОЛЬЗОВАТЕЛЯ: {question}",
+        })
 
         for provider in self._provider_fallback_order():
             if provider == "extractive_fallback":
@@ -426,6 +424,113 @@ class LLMService:
             provider_used="extractive_fallback",
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
+
+    def discover_causal_links(self, result: AnalysisResult) -> dict[str, Any]:
+        """Глубокий ИИ-поиск скрытых причинно-следственных связей среди кандидатов одной локации."""
+        t0 = time.perf_counter()
+        # Отбираем ТОЛЬКО компактные пары-кандидаты в одном корпусе/аудитории (до 12 пар -> быстрый ответ ИИ ~5-10с!)
+        pairs: list[tuple[str, str, str]] = []
+        valid_ids: set[str] = set()
+        seen_pairs: set[tuple[str, str]] = set()
+
+        def _add_pair(id1: str, desc1: str, id2: str, desc2: str) -> None:
+            key = tuple(sorted((id1, id2)))
+            if key in seen_pairs or len(pairs) >= 12:
+                return
+            seen_pairs.add(key)  # type: ignore[arg-type]
+            valid_ids.add(id1)
+            valid_ids.add(id2)
+            pairs.append((id1, id2, f"• {id1} ({desc1})  <->  {id2} ({desc2})"))
+
+        # 1. Одиночные обращения против инцидентов в том же корпусе / аудитории
+        for s in result.singletons:
+            sb, sr = s.entities.building, s.entities.room
+            for c in result.incidents[:20]:
+                if sb and c.building and sb != c.building:
+                    continue
+                if sr and c.room and sr != c.room:
+                    continue
+                if (sr and c.room and sr == c.room) or (sb and c.building and sb == c.building and (not sr or not c.room)):
+                    _add_pair(
+                        s.id,
+                        f"{sb or 'без корп.'}, ауд. {sr or '-'}: {s.text_masked[:95]}",
+                        c.incident_id,
+                        f"{c.building or 'весь вуз'}, ауд. {c.room or '-'}: {c.title}",
+                    )
+
+        # 2. Пары одиночных обращений в одной и той же аудитории или корпусе
+        s_list = result.singletons[:40]
+        for i in range(len(s_list)):
+            for j in range(i + 1, len(s_list)):
+                a, b = s_list[i], s_list[j]
+                same_room = bool(a.entities.room and b.entities.room and a.entities.room == b.entities.room)
+                same_bldg = bool(a.entities.building and b.entities.building and a.entities.building == b.entities.building)
+                if same_room and (not a.entities.building or not b.entities.building or same_bldg):
+                    _add_pair(
+                        a.id,
+                        f"{a.entities.building or ''}, ауд. {a.entities.room}: {a.text_masked[:95]}",
+                        b.id,
+                        f"{b.entities.building or ''}, ауд. {b.entities.room}: {b.text_masked[:95]}",
+                    )
+                elif same_bldg and not a.entities.room and not b.entities.room:
+                    _add_pair(
+                        a.id,
+                        f"{a.entities.building}: {a.text_masked[:95]}",
+                        b.id,
+                        f"{b.entities.building}: {b.text_masked[:95]}",
+                    )
+
+        if not pairs:
+            return {"links": [], "provider_used": f"{self.settings.provider}:{self._active_model_name(self.settings.provider)}", "latency_ms": int((time.perf_counter() - t0) * 1000)}
+
+        sys_prompt = "Ты аналитик UniPulse. Отбирай только реальные причинно-следственные пары (причина->следствие). Отвечай строго JSON."
+        user_prompt = (
+            "Проверь пары-кандидаты. Объединяй ТОЛЬКО если одно событие реально является причиной или следствием другого "
+            "(например: нет интернета -> не открывается сайт; нет света -> не работают ПК; отключили воду -> не работает санузел; шум ремонта -> сорвалась пара). "
+            "НЕ объединяй разные несвязанные жалобы!\n\n"
+            "КАНДИДАТЫ:\n" + "\n".join(p[2] for p in pairs) + "\n\n"
+            'Верни строго JSON: {"links": [{"source_id": "...", "target_id": "...", "reason_ru": "Короткое объяснение"}]} '
+            '(если реальных связей нет — {"links": []}).'
+        )
+
+        for provider in self._provider_fallback_order():
+            if provider == "extractive_fallback":
+                break
+            try:
+                raw = self._chat_complete(provider, sys_prompt, user_prompt, max_tokens=750)
+                if not raw:
+                    continue
+                cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+                m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+                if not m:
+                    continue
+                parsed = json.loads(m.group(0))
+                raw_links = parsed.get("links", [])
+                verified: list[dict[str, str]] = []
+                if isinstance(raw_links, list):
+                    for item in raw_links[:8]:
+                        if not isinstance(item, dict):
+                            continue
+                        src = str(item.get("source_id", "")).strip()
+                        dst = str(item.get("target_id", "")).strip()
+                        reason = str(item.get("reason_ru", "")).strip()
+                        if src in valid_ids and dst in valid_ids and src != dst and len(reason) >= 8:
+                            verified.append({"source_id": src, "target_id": dst, "reason_ru": reason[:260]})
+                return {
+                    "links": verified,
+                    "provider_used": f"{provider}:{self._active_model_name(provider)}",
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                }
+            except Exception as exc:
+                logger.warning("Deep causal link discovery failed on %s: %s", provider, exc)
+                if not self.settings.auto_fallback:
+                    break
+
+        return {
+            "links": [],
+            "provider_used": "extractive_fallback",
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+        }
 
     @staticmethod
     def _local_analyst_answer(question: str, result: AnalysisResult) -> tuple[str, list[str]]:
@@ -589,26 +694,16 @@ class LLMService:
         department: str,
         category: str,
     ) -> tuple[str, str]:
-        sys_prompt = (
-            "Ты аналитик системы UniPulse (ЧГУ им. А.А. Кадырова). "
-            "Сформируй ёмкую управленческую карточку проблемы строго в формате JSON.\n"
-            "ЖЕСТКИЕ ПРАВИЛА:\n"
-            "1. НЕ выдумывай факты, аудитории, даты или причины, которых нет в обращениях.\n"
-            "2. Формулируй причину как гипотезу, требующую проверки.\n"
-            "3. В поле cited_ids укажи ТОЛЬКО реальные ID из переданного списка (3–5 ключевых).\n"
-            "4. В summary кратко обобщи масштаб, симптомы и влияние на учебный процесс (2–3 предложения).\n"
-            "5. Отвечай строго валидным JSON без markdown-обёрток с ключами: "
-            "title, summary, recommended_action, next_step, severity (critical|high|medium|low), cited_ids."
-        )
+        sys_prompt = "Ты аналитик UniPulse (ЧГУ им. А.А. Кадырова). Отвечай строго валидным JSON без markdown."
         sample = appeals[:7]
         lines = [f"- [{a.id}] ({a.date}) {a.text_masked}" for a in sample]
         user_prompt = (
-            f"Подразделение: {department}\n"
-            f"Категория: {category}\n"
-            f"Масштаб: {scope} (всего обращений: {len(appeals)})\n"
-            f"Локация: корпус={evidence.matched_building or 'не указан'}, "
-            f"аудитория={evidence.matched_room or 'не указана'}\n"
-            f"Обращения (очищены от ПДн):\n" + "\n".join(lines) + "\n\nВерни строго JSON."
+            "Сформируй карточку проблемы в JSON с ключами: title, summary, recommended_action, next_step, "
+            "severity (critical|high|medium|low), cited_ids (3–5 реальных ID из списка). "
+            "НЕ выдумывай факты; причину формулируй как гипотезу для проверки.\n\n"
+            f"Подразделение: {department} | Категория: {category} | Масштаб: {scope} ({len(appeals)} обращ.)\n"
+            f"Локация: корпус={evidence.matched_building or 'не указан'}, ауд.={evidence.matched_room or 'не указана'}\n"
+            f"Обращения (без ПДн):\n" + "\n".join(lines)
         )
         return sys_prompt, user_prompt
 

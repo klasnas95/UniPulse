@@ -79,6 +79,15 @@ export const api = {
       method: 'POST',
     }),
 
+  runDeepCausalLink: () =>
+    jsonRequest<{
+      result: AnalysisResult;
+      links_applied: number;
+      applied_links: Array<{ source_id: string; target_id: string; reason_ru: string }>;
+      provider_used: string;
+      latency_ms: number;
+    }>('/api/analysis/deep-link', { method: 'POST' }),
+
   askAnalyst: (question: string, history: AnalystChatMessage[]) =>
     jsonRequest<AnalystChatResponse>('/api/analyst/chat', {
       method: 'POST',

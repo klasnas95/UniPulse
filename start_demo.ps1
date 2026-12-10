@@ -47,7 +47,7 @@ $apiProc = Start-Process -FilePath $Uvicorn `
 
 Start-Sleep -Seconds 3
 
-# 3. Поднимаем публичный HTTPS-туннель (serveo.net через встроенный SSH — быстро, без троттлинга и Kaspersky)
+# 3. Поднимаем публичный HTTPS-туннель (free.pinggy.io через встроенный SSH — 60 мин, без Kaspersky)
 $publicUrl = "http://localhost:$Port"
 $tunnelProc = $null
 
@@ -56,11 +56,11 @@ if (-not $NoTunnel) {
     if ($null -eq $ssh) {
         Write-Host "[INFO] ssh не найден — сайт будет доступен локально." -ForegroundColor DarkYellow
     } else {
-        Write-Host "[2/3] Поднятие публичного HTTPS-туннеля (serveo.net)..." -ForegroundColor Yellow
-        $tLog = Join-Path $PSScriptRoot "serveo.log"
+        Write-Host "[2/3] Поднятие публичного HTTPS-туннеля (free.pinggy.io, до 60 мин)..." -ForegroundColor Yellow
+        $tLog = Join-Path $PSScriptRoot "pinggy.log"
         if (Test-Path $tLog) { Remove-Item $tLog -Force }
         $tunnelProc = Start-Process -FilePath $ssh.Source `
-            -ArgumentList "-o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:127.0.0.1:$Port serveo.net" `
+            -ArgumentList "-p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:127.0.0.1:$Port free.pinggy.io" `
             -WorkingDirectory $PSScriptRoot `
             -RedirectStandardOutput $tLog `
             -PassThru -WindowStyle Hidden
@@ -69,7 +69,7 @@ if (-not $NoTunnel) {
             Start-Sleep -Seconds 1
             if (Test-Path $tLog) {
                 $content = Get-Content $tLog -Raw -ErrorAction SilentlyContinue
-                if ($content -match "https://[a-zA-Z0-9\-]+\.serveousercontent\.com") {
+                if ($content -match "https://[a-zA-Z0-9\-]+\.free\.pinggy\.net") {
                     $publicUrl = $Matches[0]
                     break
                 }

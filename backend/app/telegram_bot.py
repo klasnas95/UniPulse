@@ -60,8 +60,14 @@ def _main_keyboard() -> InlineKeyboardMarkup:
                 web_app=WebAppInfo(url=PUBLIC_APP_URL),
             )
         ])
+        rows.append([
+            InlineKeyboardButton(
+                text="🤖 Открыть ИИ-Аналитика (Mini App)",
+                web_app=WebAppInfo(url=f"{PUBLIC_APP_URL}/?tab=analyst"),
+            )
+        ])
         rows.append([InlineKeyboardButton(text="🌐 Открыть сайт в браузере", url=PUBLIC_APP_URL)])
-    rows.append([InlineKeyboardButton(text="🤖 Спросить ИИ: что и где не так?", callback_data="ask_overview")])
+    rows.append([InlineKeyboardButton(text="💬 Спросить ИИ в чате: что и где не так?", callback_data="ask_overview")])
     rows.append([InlineKeyboardButton(text="⚡ Тест связи: не открывается сайт в ауд. 305", callback_data="demo_causal_305")])
     rows.append([InlineKeyboardButton(text="📄 Скачать PDF-отчёт (/report)", callback_data="get_report")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
