@@ -7,6 +7,7 @@ import {
   Gauge,
   Link2,
   Loader2,
+  Plus,
   Search,
   Settings,
   Sparkles,
@@ -18,6 +19,7 @@ import { CampusHeatmap } from './components/CampusHeatmap';
 import { EvalLabTab } from './components/EvalLabTab';
 import { IncidentInspector } from './components/IncidentInspector';
 import { PulseMonitor } from './components/PulseMonitor';
+import { ReportIncidentModal } from './components/ReportIncidentModal';
 import { SettingsTab } from './components/SettingsTab';
 import { UploadAndLiveTab } from './components/UploadAndLiveTab';
 import type { AnalysisResult, IncidentCard } from './types';
@@ -52,6 +54,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [enrichingAll, setEnrichingAll] = useState(false);
   const [linkingCausal, setLinkingCausal] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -248,8 +251,17 @@ export function App() {
             <TopTab active={tab === 'settings'} onClick={() => setTab('settings')} label="Настройки" />
           </nav>
 
-          {/* Тихие действия справа */}
-          <div className="flex items-center gap-1.5">
+          {/* Действия справа */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setReportOpen(true)}
+              className="inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-lg bg-signal-500 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-signal-600 sm:px-3"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span className="sm:hidden">Сбой</span>
+              <span className="hidden sm:inline">Сообщить о сбое</span>
+            </button>
             {data && tab === 'pulse' && (
               <>
                 <button
@@ -257,7 +269,7 @@ export function App() {
                   disabled={linkingCausal}
                   onClick={handleDeepCausalLink}
                   title="Найти причинно-следственные связи между обращениями через ИИ"
-                  className="hidden min-h-[34px] items-center gap-1.5 rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50 md:inline-flex"
+                  className="hidden min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50 xl:inline-flex"
                 >
                   {linkingCausal ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-signal-500" />
@@ -270,7 +282,7 @@ export function App() {
                   type="button"
                   disabled={enrichingAll}
                   onClick={handleEnrichAll}
-                  className="hidden min-h-[34px] items-center gap-1.5 rounded-lg bg-ink-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-ink-800 disabled:opacity-50 sm:inline-flex"
+                  className="hidden min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-ink-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-ink-800 disabled:opacity-50 md:inline-flex"
                 >
                   {enrichingAll ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-300" />
@@ -557,6 +569,20 @@ export function App() {
 
         {!loading && tab === 'settings' && <SettingsTab onSaved={(msg) => showToast(msg)} />}
       </main>
+
+      <ReportIncidentModal
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        onSubmitted={async (incidentId) => {
+          await refreshAnalysis();
+          showToast(
+            incidentId
+              ? `Сообщение принято и связано с ${incidentId}`
+              : 'Сообщение о сбое добавлено на дашборд',
+          );
+        }}
+        onJumpToIncident={jumpToIncident}
+      />
 
       {/* Минималистичная мобильная панель внизу экрана */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-paper-200 bg-white/95 px-1 pb-[max(0.4rem,env(safe-area-inset-bottom))] pt-1 backdrop-blur lg:hidden">
