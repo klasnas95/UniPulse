@@ -39,7 +39,7 @@ function getTgWebApp(): TgWebAppApi | undefined {
 interface ChatBubble {
   role: 'user' | 'assistant';
   content: string;
-  intent?: 'chat' | 'incident_report' | 'clarify';
+  intent?: 'chat' | 'incident_report' | 'clarify' | 'attach_photo';
   incident?: IncidentCard | null;
   statusNotice?: string;
   appealId?: string | null;

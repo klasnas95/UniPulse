@@ -236,11 +236,12 @@ export interface AnalystChatResponse {
 }
 
 export interface BotSupportResponse {
-  intent: 'chat' | 'incident_report' | 'clarify';
+  intent: 'chat' | 'incident_report' | 'clarify' | 'attach_photo';
   reply: string;
   cited_incident_ids: string[];
   created_appeal_id: string | null;
   matched_incident: IncidentCard | null;
+  target_incident_id?: string | null;
   status_notice?: string;
   pii_redacted_count: number;
   provider_used: string;

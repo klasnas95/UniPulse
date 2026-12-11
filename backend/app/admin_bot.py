@@ -22,6 +22,10 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BotCommand,
+    BotCommandScopeAllChatAdministrators,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeDefault,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
@@ -709,6 +713,8 @@ async def _poll_live_complaints(bot: Bot) -> None:
                                 badge = "🔄 ПЕРЕОТКРЫТО СТУДЕНТОМ"
                             elif ev_type == "student_verified":
                                 badge = "👍 Подтверждение решения"
+                            elif ev_type == "incident_photo":
+                                badge = "📸 Доп. фото к заявке"
                             else:
                                 badge = "🚨 Новая жалоба"
 
@@ -787,9 +793,19 @@ async def main() -> None:
         try:
             me = await bot.get_me()
             logger.info("Admin Bot connected: @%s (%s)", me.username, me.full_name)
-            await bot.set_my_commands(ADMIN_BOT_COMMANDS)
+            for sc in (
+                BotCommandScopeDefault(),
+                BotCommandScopeAllPrivateChats(),
+                BotCommandScopeAllGroupChats(),
+                BotCommandScopeAllChatAdministrators(),
+            ):
+                for lang in (None, "ru", "en"):
+                    await bot.delete_my_commands(scope=sc, language_code=lang)
+            for sc in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats()):
+                for lang in (None, "ru"):
+                    await bot.set_my_commands(ADMIN_BOT_COMMANDS, scope=sc, language_code=lang)
             await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-            logger.info("Set Admin Bot native commands menu (%d commands)", len(ADMIN_BOT_COMMANDS))
+            logger.info("Set Admin Bot clean Russian commands menu (%d commands)", len(ADMIN_BOT_COMMANDS))
             poller = asyncio.create_task(_poll_live_complaints(bot))
             await dp.start_polling(bot)
             break

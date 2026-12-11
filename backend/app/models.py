@@ -200,14 +200,16 @@ class BotSupportRequest(BaseModel):
     reporter_tg_id: int | None = None
     reporter_username: str | None = None
     photo_url: str | None = None
+    last_incident_id: str | None = None
 
 
 class BotSupportResponse(BaseModel):
-    intent: Literal["chat", "incident_report", "clarify"]
+    intent: Literal["chat", "incident_report", "clarify", "attach_photo"]
     reply: str
     cited_incident_ids: list[str] = Field(default_factory=list)
     created_appeal_id: str | None = None
     matched_incident: IncidentCard | None = None
+    target_incident_id: str | None = None
     status_notice: str = ""
     pii_redacted_count: int = 0
     provider_used: str

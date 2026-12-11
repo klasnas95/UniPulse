@@ -397,6 +397,34 @@ def test_student_push_verify_reopen_reporters_memo_photo_and_community_chat() ->
         assert "123-45-67" not in c_msg["text"]
         assert c_msg["pii_redacted"] >= 1
         assert len(client.get("/api/community/chat").json()["messages"]) >= 1
+
+        # 7. Диалоговое доприкрепление фото к существующей заявке + вопрос статуса заявки
+        ask_photo = client.post(
+            "/api/bot/support",
+            json={
+                "message": "Можешь прикрепить к нему ещё и фото?",
+                "last_incident_id": inc_id,
+                "channel": "telegram",
+            },
+        )
+        assert ask_photo.status_code == 200
+        ap_data = ask_photo.json()
+        assert ap_data["intent"] == "attach_photo"
+        assert ap_data["target_incident_id"] == inc_id
+        assert "фото" in ap_data["reply"].lower()
+
+        # Прикрепляем дополнительное фото прямо к существующей заявке inc_id
+        attach_r = client.post(
+            f"/api/incidents/{inc_id}/photo",
+            files={"photo_file": ("extra.jpg", img_buf.getvalue(), "image/jpeg")},
+            data={"caption": "Вот фото роутера", "reporter_tg_id": "777001122"},
+        )
+        assert attach_r.status_code == 200
+        extra_url = attach_r.json()["photo_url"]
+        assert extra_url in attach_r.json()["incident"]["photo_urls"]
+        extra_disk = DATA_DIR / "uploads" / Path(extra_url).name
+        if extra_disk.exists():
+            extra_disk.unlink(missing_ok=True)
     finally:
         app_state._incident_watchers = prev_watchers
         app_state._community_chat = prev_pub

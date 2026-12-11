@@ -220,6 +220,31 @@ async def add_photo_appeal(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/incidents/{incident_id}/photo")
+async def attach_photo_to_incident(
+    incident_id: str,
+    photo_file: UploadFile = File(...),
+    caption: str = Form(default=""),
+    reporter_tg_id: int | None = Form(default=None),
+    reporter_username: str | None = Form(default=None),
+    reporter_name: str | None = Form(default=None),
+) -> dict[str, Any]:
+    raw = await photo_file.read()
+    try:
+        return state.attach_photo_to_incident(
+            incident_id=incident_id,
+            image_bytes=raw,
+            caption=caption,
+            reporter_tg_id=reporter_tg_id,
+            reporter_username=reporter_username,
+            reporter_name=reporter_name,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/appeals/voice")
 async def add_voice_appeal(
     audio_file: UploadFile = File(...),
@@ -227,27 +252,19 @@ async def add_voice_appeal(
     reporter_tg_id: int | None = Form(default=None),
     reporter_username: str | None = Form(default=None),
     reporter_name: str | None = Form(default=None),
+    last_incident_id: str | None = Form(default=None),
 ) -> dict[str, Any]:
     raw = await audio_file.read()
     try:
-        outcome = state.ingest_voice_appeal(
+        return state.ingest_voice_appeal(
             audio_bytes=raw,
             filename=audio_file.filename or "voice.ogg",
             channel=channel,
             reporter_tg_id=reporter_tg_id,
             reporter_username=reporter_username,
             reporter_name=reporter_name,
+            last_incident_id=last_incident_id or None,
         )
-        return {
-            "appeal": outcome["appeal"].model_dump(),
-            "matched_incident": (
-                outcome["matched_incident"].model_dump() if outcome["matched_incident"] else None
-            ),
-            "status_notice": outcome.get("status_notice", ""),
-            "transcript": outcome["transcript"],
-            "stt_engine": outcome["stt_engine"],
-            "created_new_incident": outcome["created_new_incident"],
-        }
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

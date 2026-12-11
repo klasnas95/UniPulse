@@ -595,6 +595,60 @@ class AppState:
         outcome["vision_description"] = vision_desc
         return outcome
 
+    def attach_photo_to_incident(
+        self,
+        incident_id: str,
+        image_bytes: bytes,
+        caption: str = "",
+        reporter_tg_id: int | None = None,
+        reporter_username: str | None = None,
+        reporter_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Прикрепляет дополнительное фото прямо к существующей заявке [INC-XX] и пересылает инженеру."""
+        photo_url, _disk_path, jpeg_bytes = save_uploaded_photo(image_bytes)
+        clean_caption = (caption or "").strip()
+        vision_desc = ""
+        if len(clean_caption) < 15:
+            vision_desc = describe_photo_with_llm(jpeg_bytes, self.config.llm, caption=clean_caption)
+
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+            card = next((c for c in res.incidents if c.incident_id == incident_id), None)
+            if card is None:
+                raise KeyError(f"Инцидент {incident_id} не найден")
+            if photo_url not in card.photo_urls:
+                card.photo_urls.insert(0, photo_url)
+                card.photo_urls = card.photo_urls[:8]
+            card.updated_at = datetime.now(timezone.utc).isoformat()
+            card.is_live_updated = True
+            watcher = self._record_watcher(
+                incident_id=card.incident_id,
+                tg_id=reporter_tg_id,
+                username=reporter_username,
+                name=reporter_name,
+                appeal_id=f"PHOTO-{len(card.photo_urls)}",
+                channel="telegram_photo",
+            )
+            self.revision += 1
+            extra: dict[str, Any] = {"photo_url": photo_url}
+            if watcher:
+                extra["reporter"] = watcher
+            note_text = clean_caption or vision_desc or f"Прикреплено дополнительное фото к заявке {card.incident_id}"
+            self._push_admin_event(
+                event_type="incident_photo",
+                appeal_id=card.incident_id,
+                text_masked=note_text,
+                channel="telegram_photo",
+                incident=card,
+                extra=extra,
+            )
+            return {
+                "incident": card.model_dump(),
+                "photo_url": photo_url,
+                "vision_description": vision_desc,
+                "status_notice": build_status_notice(card),
+            }
+
     def ingest_voice_appeal(
         self,
         audio_bytes: bytes,
@@ -603,21 +657,27 @@ class AppState:
         reporter_tg_id: int | None = None,
         reporter_username: str | None = None,
         reporter_name: str | None = None,
+        last_incident_id: str | None = None,
+        history: list[Any] | None = None,
     ) -> dict[str, Any]:
-        """Распознаёт голосовую жалобу на русском (локальный faster-whisper) и фиксирует обращение."""
+        """Распознаёт голосовое на русском (локальный faster-whisper) и умно маршрутизирует (вопрос / фото / жалоба)."""
         transcript, engine = transcribe_voice_bytes(audio_bytes, filename=filename)
-        outcome = self.add_live_appeal(
-            LiveAppealInput(
-                text=transcript,
+        support = self.handle_bot_support(
+            BotSupportRequest(
+                message=transcript,
+                history=history or [],
                 channel=channel,
+                user_name=reporter_name,
                 reporter_tg_id=reporter_tg_id,
                 reporter_username=reporter_username,
-                reporter_name=reporter_name,
+                last_incident_id=last_incident_id,
             )
         )
-        outcome["transcript"] = transcript
-        outcome["stt_engine"] = engine
-        return outcome
+        return {
+            **support.model_dump(),
+            "transcript": transcript,
+            "stt_engine": engine,
+        }
 
     def generate_official_memo(self, incident_id: str) -> tuple[OfficialMemoResponse, IncidentCard]:
         """Генерирует официальную служебную записку проректору ЧГУ по выбранной проблеме (с проверкой ID)."""
@@ -972,7 +1032,18 @@ class AppState:
             result=res,
             history=req.history,
             user_name=req.user_name,
+            last_incident_id=req.last_incident_id,
         )
+
+        if ai["intent"] == "attach_photo":
+            return BotSupportResponse(
+                intent="attach_photo",
+                reply=ai["reply"],
+                cited_incident_ids=ai.get("cited_incident_ids", []),
+                target_incident_id=ai.get("target_incident_id") or req.last_incident_id,
+                provider_used=ai["provider_used"],
+                latency_ms=ai["latency_ms"],
+            )
 
         if ai["intent"] != "incident_report":
             active_inc = self._find_mentioned_active_incident(req.message, res, ai["cited_incident_ids"])
@@ -996,12 +1067,13 @@ class AppState:
             )
 
         # Реальный сбой: прогоняем через Щит ПДн + кластеризацию + поднимаем карточку на #1 дашборда!
+        report_text = str(ai.get("merged_issue") or "").strip() or req.message
         with self._lock:
             res = self.ensure_demo_loaded(use_llm=False)
             outcome = self.pipeline.ingest_live_appeal(
                 res,
                 LiveAppealInput(
-                    text=req.message,
+                    text=report_text,
                     building=ai.get("building"),
                     room=ai.get("room"),
                     channel=req.channel,

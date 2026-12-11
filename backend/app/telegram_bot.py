@@ -16,6 +16,11 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BotCommand,
+    BotCommandScopeAllChatAdministrators,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
@@ -37,8 +42,23 @@ PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "http://localhost:8000").rstrip("/"
 
 router = Router()
 
-# История диалога на пользователя (для контекстной ИИ-поддержки)
+# История диалога, последняя заявка пользователя и ожидание доприкрепления фото
 USER_CHAT_HISTORY: dict[int, list[dict[str, str]]] = {}
+USER_LAST_INCIDENT: dict[int, str] = {}
+USER_PENDING_PHOTO: dict[int, str] = {}
+CLEANED_CHATS: set[int] = set()
+
+
+async def _ensure_chat_commands_clean(bot: Bot, chat_id: int | None) -> None:
+    """На первый контакт с чатом удаляет возможные старые per-chat команды от прошлых ботов."""
+    if not chat_id or chat_id in CLEANED_CHATS:
+        return
+    CLEANED_CHATS.add(chat_id)
+    for lang in (None, "ru", "en"):
+        try:
+            await bot.delete_my_commands(scope=BotCommandScopeChat(chat_id=chat_id), language_code=lang)
+        except Exception:
+            pass
 
 DEMO_EXAMPLES = {
     "demo_causal_305": "На паре в 3-21 корпуса на б-р Дудаева 17 не открывается UComplex и онлайн-тест! Мой тел +7 928 555-01-23",
@@ -71,12 +91,12 @@ def _main_keyboard() -> InlineKeyboardMarkup:
 
 
 BOT_COMMANDS = [
-    BotCommand(command="start", description="Открыть UniPulse · ЧГУ"),
-    BotCommand(command="menu", description="Главное меню и Mini App"),
-    BotCommand(command="status", description="Пульс университета сейчас"),
+    BotCommand(command="start", description="Начать работу с UniPulse"),
+    BotCommand(command="menu", description="Открыть Mini App и сайт"),
+    BotCommand(command="status", description="Ситуация в университете сейчас"),
     BotCommand(command="report", description="Скачать PDF-отчёт"),
     BotCommand(command="new", description="Начать новый диалог"),
-    BotCommand(command="help", description="Справка и возможности"),
+    BotCommand(command="help", description="Что умеет бот"),
 ]
 
 
@@ -93,6 +113,7 @@ async def _call_support_ai(
     username: str | None = None,
 ) -> dict:
     history = USER_CHAT_HISTORY.get(user_id, [])[-6:]
+    last_inc = USER_LAST_INCIDENT.get(user_id)
     async with httpx.AsyncClient(timeout=45.0, trust_env=False) as client:
         resp = await client.post(
             f"{API_INTERNAL_URL}/api/bot/support",
@@ -103,6 +124,7 @@ async def _call_support_ai(
                 "user_name": user_name,
                 "reporter_tg_id": user_id or None,
                 "reporter_username": username,
+                "last_incident_id": last_inc,
             },
         )
         resp.raise_for_status()
@@ -112,6 +134,14 @@ async def _call_support_ai(
     hist.append({"role": "user", "content": text})
     hist.append({"role": "assistant", "content": data.get("reply", "")})
     USER_CHAT_HISTORY[user_id] = hist[-8:]
+
+    inc = data.get("matched_incident")
+    if inc and inc.get("incident_id"):
+        USER_LAST_INCIDENT[user_id] = str(inc["incident_id"])
+    if data.get("intent") == "attach_photo":
+        target = data.get("target_incident_id") or USER_LAST_INCIDENT.get(user_id)
+        if target:
+            USER_PENDING_PHOTO[user_id] = str(target)
     return data
 
 
@@ -198,21 +228,26 @@ def _format_forced_intake_reply(data: dict) -> str:
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message) -> None:
+async def cmd_start(message: Message, bot: Bot) -> None:
+    if message.chat:
+        await _ensure_chat_commands_clean(bot, message.chat.id)
     name = message.from_user.first_name if message.from_user else None
     hi = f"Привет, {html.escape(name)}!" if name else "Привет!"
     text = (
         f"<b>{hi} Я ИИ-поддержка UniPulse · ЧГУ</b>\n\n"
         "Пишите, отправляйте <b>голосовые 🎤</b> или <b>фото поломки 📸</b> прямо в чат:\n"
         "• Спросите про обстановку: <i>«Что и где сейчас не так?»</i>\n"
-        "• Сообщите о проблеме — я скрою ПДн, передам службе и сам пришлю уведомление, когда её возьмут в работу и починят.\n\n"
+        "• Сообщите о проблеме — я скрою ПДн, передам службе и сам пришлю уведомление, когда её возьмут в работу и починят.\n"
+        "• Хотите добавить фото к уже отправленной жалобе? Просто напишите об этом или скиньте снимок сюда.\n\n"
         "Все команды доступны в меню <b>«≡»</b> слева от поля ввода."
     )
     await message.answer(text, parse_mode="HTML", reply_markup=_main_keyboard())
 
 
 @router.message(Command("menu"))
-async def cmd_menu(message: Message) -> None:
+async def cmd_menu(message: Message, bot: Bot) -> None:
+    if message.chat:
+        await _ensure_chat_commands_clean(bot, message.chat.id)
     await message.answer(
         "<b>Меню UniPulse · ЧГУ</b>\nОткройте Mini App, сайт или выберите команду в панели <b>«≡»</b>:",
         parse_mode="HTML",
@@ -221,12 +256,14 @@ async def cmd_menu(message: Message) -> None:
 
 
 @router.message(Command("help"))
-async def cmd_help(message: Message) -> None:
+async def cmd_help(message: Message, bot: Bot) -> None:
+    if message.chat:
+        await _ensure_chat_commands_clean(bot, message.chat.id)
     text = (
         "<b>Помощь · UniPulse ЧГУ</b>\n\n"
-        "• <b>Просто напишите текст</b> — задайте вопрос об обстановке в вузе или опишите проблему (укажите корпус и аудиторию).\n"
-        "• <b>Голосовое сообщение 🎤</b> — распознаю русскую речь и сразу передам в нужную службу.\n"
-        "• <b>Фото поломки 📸</b> — прикреплю к карточке и отправлю инженеру.\n"
+        "• <b>Текст:</b> спросите про обстановку в корпусах или опишите сбой (укажите корпус и аудиторию).\n"
+        "• <b>Голос 🎤:</b> можно и задать вопрос, и продиктовать жалобу.\n"
+        "• <b>Фото 📸:</b> можно отправить сразу с подписью или доприкрепить к уже созданной заявке.\n"
         "• <b>Уведомления:</b> как только служба нажмёт «Решается» или «Решена», я сам напишу вам сюда.\n\n"
         "Команды: /menu · /status · /report · /new"
     )
@@ -234,9 +271,13 @@ async def cmd_help(message: Message) -> None:
 
 
 @router.message(Command("new", "clear"))
-async def cmd_new(message: Message) -> None:
+async def cmd_new(message: Message, bot: Bot) -> None:
+    if message.chat:
+        await _ensure_chat_commands_clean(bot, message.chat.id)
     uid = message.from_user.id if message.from_user else 0
     USER_CHAT_HISTORY.pop(uid, None)
+    USER_LAST_INCIDENT.pop(uid, None)
+    USER_PENDING_PHOTO.pop(uid, None)
     await message.answer("🧹 Диалог сброшен. Напишите новый вопрос или опишите проблему.")
 
 
@@ -419,18 +460,21 @@ async def cb_verify_resolution(callback: CallbackQuery) -> None:
 
 @router.message(F.voice | F.audio)
 async def handle_voice_message(message: Message, bot: Bot) -> None:
+    if message.chat:
+        await _ensure_chat_commands_clean(bot, message.chat.id)
     media = message.voice or message.audio
     if not media:
         return
-    uid = message.from_user.id if message.from_user else None
+    uid = message.from_user.id if message.from_user else 0
     uname = message.from_user.first_name if message.from_user else None
     uhandle = message.from_user.username if message.from_user else None
-    wait_msg = await message.answer("🎤 Расшифровываю голосовое обращение...")
+    wait_msg = await message.answer("🎤 Расшифровываю голосовое...")
     try:
         tg_file = await bot.get_file(media.file_id)
         buf = io.BytesIO()
         await bot.download_file(tg_file.file_path, destination=buf)  # type: ignore[arg-type]
         fname = Path(tg_file.file_path or "voice.ogg").name
+        last_inc = USER_LAST_INCIDENT.get(uid)
         async with httpx.AsyncClient(timeout=90.0, trust_env=False) as client:
             resp = await client.post(
                 f"{API_INTERNAL_URL}/api/appeals/voice",
@@ -440,6 +484,7 @@ async def handle_voice_message(message: Message, bot: Bot) -> None:
                     **({"reporter_tg_id": str(uid)} if uid else {}),
                     **({"reporter_username": uhandle} if uhandle else {}),
                     **({"reporter_name": uname} if uname else {}),
+                    **({"last_incident_id": last_inc} if last_inc else {}),
                 },
             )
             if resp.status_code != 200:
@@ -450,31 +495,82 @@ async def handle_voice_message(message: Message, bot: Bot) -> None:
                 await wait_msg.edit_text(f"⚠️ {html.escape(str(detail))}", parse_mode="HTML")
                 return
             data = resp.json()
+
         transcript = data.get("transcript", "")
-        reply = (
-            f"🎤 <b>Распознано из голоса:</b> «{html.escape(transcript)}»\n\n"
-            + _format_forced_intake_reply(data)
-        )
-        await wait_msg.edit_text(reply, parse_mode="HTML")
+        if uid:
+            hist = USER_CHAT_HISTORY.setdefault(uid, [])
+            hist.append({"role": "user", "content": transcript})
+            hist.append({"role": "assistant", "content": data.get("reply", "")})
+            USER_CHAT_HISTORY[uid] = hist[-8:]
+            inc = data.get("matched_incident")
+            if inc and inc.get("incident_id"):
+                USER_LAST_INCIDENT[uid] = str(inc["incident_id"])
+            if data.get("intent") == "attach_photo":
+                target = data.get("target_incident_id") or USER_LAST_INCIDENT.get(uid)
+                if target:
+                    USER_PENDING_PHOTO[uid] = str(target)
+
+        reply = f"🎤 <i>«{html.escape(transcript)}»</i>\n\n" + _format_support_reply(data)
+        await wait_msg.edit_text(reply[:4000], parse_mode="HTML")
     except Exception as exc:
-        await wait_msg.edit_text(f"⚠️ Не удалось обработать голосовое: {exc}")
+        err_txt = str(exc).strip() or type(exc).__name__
+        await wait_msg.edit_text(f"⚠️ Не удалось обработать голосовое ({html.escape(err_txt)}).")
 
 
 @router.message(F.photo)
 async def handle_photo_message(message: Message, bot: Bot) -> None:
+    if message.chat:
+        await _ensure_chat_commands_clean(bot, message.chat.id)
     if not message.photo:
         return
     best = message.photo[-1]
     caption = (message.caption or "").strip()
-    uid = message.from_user.id if message.from_user else None
+    uid = message.from_user.id if message.from_user else 0
     uname = message.from_user.first_name if message.from_user else None
     uhandle = message.from_user.username if message.from_user else None
-    wait_msg = await message.answer("📸 Принимаю фото поломки...")
+
+    # Если пользователь попросил прикрепить фото к последней заявке ИЛИ прислал фото без подписи сразу после заявки — привязываем к ней!
+    pending_inc = USER_PENDING_PHOTO.pop(uid, None)
+    attach_target = pending_inc or (
+        USER_LAST_INCIDENT.get(uid)
+        if (not caption or any(k in caption.lower() for k in ("вот фото", "к заявке", "к нему", "к ней", "фото")))
+        else None
+    )
+
+    wait_msg = await message.answer(
+        f"📸 Прикрепляю фото к заявке [{attach_target}]..." if attach_target else "📸 Принимаю фото поломки..."
+    )
     try:
         tg_file = await bot.get_file(best.file_id)
         buf = io.BytesIO()
         await bot.download_file(tg_file.file_path, destination=buf)  # type: ignore[arg-type]
         async with httpx.AsyncClient(timeout=40.0, trust_env=False) as client:
+            if attach_target:
+                resp = await client.post(
+                    f"{API_INTERNAL_URL}/api/incidents/{attach_target}/photo",
+                    files={"photo_file": ("photo.jpg", buf.getvalue(), "image/jpeg")},
+                    data={
+                        "caption": caption,
+                        **({"reporter_tg_id": str(uid)} if uid else {}),
+                        **({"reporter_username": uhandle} if uhandle else {}),
+                        **({"reporter_name": uname} if uname else {}),
+                    },
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    inc = data.get("incident", {})
+                    vision_bit = (
+                        f"\n👁️ <i>По фото:</i> {html.escape(data['vision_description'])}"
+                        if data.get("vision_description")
+                        else ""
+                    )
+                    reply = (
+                        f"📸 <b>Фото прикреплено к заявке [{html.escape(attach_target)}]</b> «{html.escape(str(inc.get('title', '')))}»\n"
+                        f"🏢 Снимок сразу отправлен в «{html.escape(str(inc.get('department', '')))}» и появился в карточке на сайте.{vision_bit}"
+                    )
+                    await wait_msg.edit_text(reply, parse_mode="HTML")
+                    return
+
             resp = await client.post(
                 f"{API_INTERNAL_URL}/api/appeals/photo",
                 files={"photo_file": ("photo.jpg", buf.getvalue(), "image/jpeg")},
@@ -488,6 +584,10 @@ async def handle_photo_message(message: Message, bot: Bot) -> None:
             )
             resp.raise_for_status()
             data = resp.json()
+
+        inc = data.get("matched_incident")
+        if uid and inc and inc.get("incident_id"):
+            USER_LAST_INCIDENT[uid] = str(inc["incident_id"])
         vision_bit = (
             f"👁️ <i>Описание по фото:</i> {html.escape(data['vision_description'])}\n\n"
             if data.get("vision_description")
@@ -500,11 +600,14 @@ async def handle_photo_message(message: Message, bot: Bot) -> None:
         )
         await wait_msg.edit_text(reply, parse_mode="HTML")
     except Exception as exc:
-        await wait_msg.edit_text(f"⚠️ Не удалось принять фото: {exc}")
+        err_txt = str(exc).strip() or type(exc).__name__
+        await wait_msg.edit_text(f"⚠️ Не удалось принять фото ({html.escape(err_txt)}).")
 
 
 @router.message(F.text.startswith("/"))
-async def handle_unknown_command(message: Message) -> None:
+async def handle_unknown_command(message: Message, bot: Bot) -> None:
+    if message.chat:
+        await _ensure_chat_commands_clean(bot, message.chat.id)
     await message.answer(
         "Команда не найдена. Откройте меню команд <b>«≡»</b> слева от поля ввода или напишите сообщение обычным текстом.",
         parse_mode="HTML",
@@ -512,7 +615,9 @@ async def handle_unknown_command(message: Message) -> None:
 
 
 @router.message(F.text)
-async def handle_free_text(message: Message) -> None:
+async def handle_free_text(message: Message, bot: Bot) -> None:
+    if message.chat:
+        await _ensure_chat_commands_clean(bot, message.chat.id)
     text = (message.text or "").strip()
     if not text:
         return
@@ -609,9 +714,19 @@ async def main() -> None:
         bot = Bot(token=token)
         poller: asyncio.Task[None] | None = None
         try:
-            await bot.set_my_commands(BOT_COMMANDS)
+            for sc in (
+                BotCommandScopeDefault(),
+                BotCommandScopeAllPrivateChats(),
+                BotCommandScopeAllGroupChats(),
+                BotCommandScopeAllChatAdministrators(),
+            ):
+                for lang in (None, "ru", "en"):
+                    await bot.delete_my_commands(scope=sc, language_code=lang)
+            for sc in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats()):
+                for lang in (None, "ru"):
+                    await bot.set_my_commands(BOT_COMMANDS, scope=sc, language_code=lang)
             await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-            logger.info("Set Student Bot native commands menu (%d commands)", len(BOT_COMMANDS))
+            logger.info("Set Student Bot clean Russian commands menu (%d commands)", len(BOT_COMMANDS))
             poller = asyncio.create_task(_poll_student_notifications(bot))
             await dp.start_polling(bot)
             break

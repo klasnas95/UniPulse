@@ -515,17 +515,69 @@ class LLMService:
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
 
+    @staticmethod
+    def _is_photo_attach_request(text: str) -> bool:
+        low = text.lower().strip()
+        photo_words = ("фото", "фотк", "снимок", "снимк", "картинк", "скрин", "изображен")
+        ask_words = (
+            "прикреп", "добав", "прилож", "скин", "отправ", "загруз", "присла",
+            "можно", "можешь", "умеешь", "есть фото", "еще фото", "ещё фото", "к нему", "к ней", "к заявк",
+        )
+        if any(p in low for p in photo_words) and (any(a in low for a in ask_words) or "?" in low or len(low.split()) <= 5):
+            return True
+        return False
+
     def classify_and_reply_support(
         self,
         message: str,
         result: AnalysisResult,
         history: list[AnalystChatMessage] | None = None,
         user_name: str | None = None,
+        last_incident_id: str | None = None,
     ) -> dict[str, Any]:
-        """Умная ИИ-поддержка UniPulse: отличает приветствие/вопрос/уточнение от реальной жалобы о сбое."""
+        """Умная ИИ-поддержка UniPulse: живой контекстный диалог, доприкрепление фото, уточнения и фиксация сбоев."""
         t0 = time.perf_counter()
+        last_card = (
+            next((c for c in result.incidents if c.incident_id == last_incident_id), None)
+            if last_incident_id
+            else None
+        )
+
+        # 1. Мгновенный обработчик просьбы прикрепить фото к последней заявке (или новой)
+        if self._is_photo_attach_request(message):
+            if last_card is not None:
+                return {
+                    "intent": "attach_photo",
+                    "reply": (
+                        f"Конечно! Отправьте фото прямо сюда в чат — я сразу прикреплю его к вашей заявке "
+                        f"[{last_card.incident_id}] «{last_card.title}» и перешлю в «{last_card.department}»."
+                    ),
+                    "building": last_card.building,
+                    "room": last_card.room,
+                    "target_incident_id": last_card.incident_id,
+                    "merged_issue": None,
+                    "cited_incident_ids": [last_card.incident_id],
+                    "provider_used": "dialog_skill:attach_photo",
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                }
+            return {
+                "intent": "attach_photo",
+                "reply": (
+                    "Конечно! Отправьте фото прямо сюда (можно с короткой подписью, где и что случилось) — "
+                    "я сразу оформлю заявку и перешлю снимок дежурной службе."
+                ),
+                "building": None,
+                "room": None,
+                "target_incident_id": None,
+                "merged_issue": None,
+                "cited_incident_ids": [],
+                "provider_used": "dialog_skill:attach_photo",
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
         if self._is_smalltalk_or_greeting(message):
-            return self._local_support_fallback(message, result, user_name, t0)
+            return self._local_support_fallback(message, result, user_name, t0, last_card=last_card, history=history)
+
         valid_inc_ids = {c.incident_id for c in result.incidents}
 
         status_ru_map = {
@@ -537,7 +589,6 @@ class LLMService:
             "rejected": "отклонена",
         }
         inc_lines = []
-        # Включаем в сводку все активные «в работе» инциденты первыми + компактный топ-12 (быстрее для локальных моделей)
         prioritized = sorted(
             result.incidents,
             key=lambda x: (1 if x.status == "in_progress" else 0, x.priority_score, x.appeals_count),
@@ -558,28 +609,40 @@ class LLMService:
             for b in result.building_stats[:8]
         ]
 
+        last_card_block = ""
+        if last_card is not None:
+            lc_status = status_ru_map.get(last_card.status, last_card.status)
+            if last_card.status == "in_progress" and last_card.resolution_eta:
+                lc_status += f" (ориентир: {last_card.resolution_eta})"
+            last_card_block = (
+                f"\nПОСЛЕДНЯЯ ЗАЯВКА ЭТОГО ПОЛЬЗОВАТЕЛЯ: [{last_card.incident_id}] «{last_card.title}» | "
+                f"служба: {last_card.department} | статус: {lc_status} | фото: {len(last_card.photo_urls)}\n"
+            )
+
         sys_prompt = (
-            "Ты дружелюбная ИИ-поддержка UniPulse (ЧГУ им. А.А. Кадырова). "
-            "Отвечай строго JSON без markdown."
+            "Ты умная, вежливая и естественная ИИ-поддержка UniPulse (ЧГУ им. А.А. Кадырова). "
+            "Отвечай строго на русском языке в формате JSON без markdown."
         )
         name_hint = f"Имя пользователя: {user_name}\n" if user_name else ""
         user_prompt = (
             f"{name_hint}"
-            "Определи намерение пользователя (intent) и дай живой, краткий, полезный ответ на русском:\n"
-            '1. "chat" — приветствие ("привет", "салам", "здравствуйте"), благодарность, вопрос о боте или вопрос о текущей ситуации в вузе ("что и где не так?", "что во 2 корпусе?"). Для вопросов отвечай ТОЛЬКО по сводке ниже с указанием [INC-xx].\n'
-            '2. "clarify" — пользователь написал слишком расплывчато ("помогите", "сломалось", "проблема") без описания, что именно и где случилось. Вежливо уточни что случилось и в каком корпусе/аудитории.\n'
-            '3. "incident_report" — ТОЛЬКО если пользователь реально сообщает о конкретной поломке, сбое или жалобе в университете (например: не работает интернет/сайт, холодно в аудитории, не работает проектор/турникет/свет/вода). '
-            "ВАЖНО: если похожий очаг в сводке уже имеет статус РЕШАЕТСЯ СЕЙЧАС — обязательно сразу напиши пользователю, что служба уже знает и устраняет проблему, и укажи ориентир восстановления!\n\n"
-            f"ТЕКУЩАЯ СВОДКА ({result.summary.total_appeals} обр., {result.summary.total_incidents} пробл., скрыто ПДн: {result.summary.pii_total_redacted}):\n"
+            "Определи намерение пользователя (intent) с учётом ИСТОРИИ ДИАЛОГА и ответь живо, по-человечески и кратко на русском:\n"
+            '1. "chat" — приветствие, благодарность, вопрос о боте, вопрос о статусе его последней заявки или вопрос о текущей ситуации в вузе. Отвечай ТОЛЬКО по фактам сводки ниже с [INC-xx].\n'
+            '2. "clarify" — пользователь сообщил о проблеме, но НЕ указал что именно или где (корпус/аудитория). Вежливо и коротко уточни недостающую деталь.\n'
+            '3. "incident_report" — пользователь сообщает о конкретной поломке/сбое ИЛИ в ответ на твоё уточнение прислал корпус/аудиторию (в этом случае объедини прошлую жалобу и новую локацию в поле merged_issue!). '
+            "Если похожая проблема уже имеет статус РЕШАЕТСЯ СЕЙЧАС — сразу напиши, что служба уже на месте, и укажи ориентир восстановления. В конце при желании можешь кратко добавить, что если нужно — можно прислать фото.\n"
+            '4. "attach_photo" — пользователь хочет прикрепить/добавить фото или скриншот к своей заявке. Попроси отправить фото прямо сюда в чат.\n'
+            f"{last_card_block}\n"
+            f"ТЕКУЩАЯ СВОДКА ({result.summary.total_appeals} обр., {result.summary.total_incidents} пробл., ПДн скрыто: {result.summary.pii_total_redacted}):\n"
             + "\n".join(b_lines)
             + "\nПРОБЛЕМЫ:\n"
             + "\n".join(inc_lines)
             + f"\n\nСООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ: {message}\n\n"
-            'Верни строго JSON: {"intent": "chat|clarify|incident_report", "reply": "...", "building": null, "room": null}'
+            'Верни строго JSON: {"intent": "chat|clarify|incident_report|attach_photo", "reply": "...", "building": null, "room": null, "merged_issue": null}'
         )
 
         messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
-        for h in (history or [])[-4:]:
+        for h in (history or [])[-6:]:
             messages.append({"role": h.role, "content": h.content})
         messages.append({"role": "user", "content": user_prompt})
 
@@ -587,7 +650,7 @@ class LLMService:
             if provider == "extractive_fallback":
                 break
             try:
-                raw = self._chat_messages(provider, messages, max_tokens=360)
+                raw = self._chat_messages(provider, messages, max_tokens=380)
                 if not raw:
                     continue
                 cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
@@ -596,12 +659,11 @@ class LLMService:
                     continue
                 parsed = json.loads(m.group(0))
                 intent = str(parsed.get("intent", "chat")).strip()
-                if intent not in {"chat", "clarify", "incident_report"}:
+                if intent not in {"chat", "clarify", "incident_report", "attach_photo"}:
                     intent = "chat"
                 reply = str(parsed.get("reply", "")).strip()
                 if not reply:
                     continue
-                # Жёсткая защита: короткие приветствия НИКОГДА не должны становиться жалобами
                 if self._is_smalltalk_or_greeting(message):
                     intent = "chat"
                 cited = [
@@ -614,6 +676,8 @@ class LLMService:
                     "reply": reply,
                     "building": parsed.get("building") or None,
                     "room": parsed.get("room") or None,
+                    "merged_issue": str(parsed.get("merged_issue") or "").strip() or None,
+                    "target_incident_id": last_card.incident_id if (intent == "attach_photo" and last_card) else None,
                     "cited_incident_ids": cited,
                     "provider_used": f"{provider}:{self._active_model_name(provider)}",
                     "latency_ms": int((time.perf_counter() - t0) * 1000),
@@ -623,8 +687,7 @@ class LLMService:
                 if not self.settings.auto_fallback:
                     break
 
-        # Надёжный локальный fallback (приветствия и вопросы НИКОГДА не создают ложных обращений!)
-        return self._local_support_fallback(message, result, user_name, t0)
+        return self._local_support_fallback(message, result, user_name, t0, last_card=last_card, history=history)
 
     @staticmethod
     def _is_smalltalk_or_greeting(text: str) -> bool:
@@ -644,7 +707,13 @@ class LLMService:
         return False
 
     def _local_support_fallback(
-        self, message: str, result: AnalysisResult, user_name: str | None, t0: float
+        self,
+        message: str,
+        result: AnalysisResult,
+        user_name: str | None,
+        t0: float,
+        last_card: IncidentCard | None = None,
+        history: list[AnalystChatMessage] | None = None,
     ) -> dict[str, Any]:
         low = message.lower().strip()
         if self._is_smalltalk_or_greeting(message):
@@ -652,15 +721,62 @@ class LLMService:
             return {
                 "intent": "chat",
                 "reply": (
-                    f"{hi} Я ИИ-поддержка UniPulse ЧГУ. Могу рассказать, что и где сейчас не так в университете, "
-                    "или зарегистрировать сообщение о сбое — просто опишите проблему и укажите корпус/аудиторию."
+                    f"{hi} Я ИИ-поддержка UniPulse ЧГУ. Можете спросить, что сейчас происходит в университете, "
+                    "или описать поломку текстом, голосом 🎤 или с фото 📸 — сразу передам в нужную службу."
                 ),
                 "building": None,
                 "room": None,
+                "merged_issue": None,
+                "target_incident_id": None,
                 "cited_incident_ids": [],
                 "provider_used": "extractive_fallback",
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
             }
+
+        # Вопрос о статусе своей последней заявки
+        if last_card is not None and any(
+            k in low for k in ("моей заявк", "моя заявк", "моей жалоб", "когда почин", "статус", "решили", "починили")
+        ):
+            st_map = {
+                "new": "на проверке у службы",
+                "confirmed": "подтверждена",
+                "routed": "передана в работу",
+                "in_progress": f"решается сейчас{f' (ориентир — {last_card.resolution_eta})' if last_card.resolution_eta else ''}",
+                "resolved": "отмечена как решённая",
+                "rejected": "отклонена",
+            }
+            return {
+                "intent": "chat",
+                "reply": (
+                    f"По вашей заявке [{last_card.incident_id}] «{last_card.title}»: статус — {st_map.get(last_card.status, last_card.status)}. "
+                    f"Ответственная служба: «{last_card.department}». Как только статус обновится, я сразу пришлю уведомление."
+                ),
+                "building": last_card.building,
+                "room": last_card.room,
+                "merged_issue": None,
+                "target_incident_id": None,
+                "cited_incident_ids": [last_card.incident_id],
+                "provider_used": "extractive_fallback",
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        # Склейка уточнения локации с предыдущим сообщением пользователя
+        if history and len(history) >= 2 and history[-1].role == "assistant":
+            last_bot = history[-1].content.lower()
+            prev_user = next((h.content for h in reversed(history[:-1]) if h.role == "user"), "")
+            if prev_user and any(k in last_bot for k in ("корпус", "аудитор", "подробнее", "уточн")):
+                if any(k in low for k in ("ауд", "каб", "корп", "дудаев", "шерипов", "яшин", "общаг", "столов", "библиот")) or bool(re.search(r"\b\d{1,3}(?:-\d{1,2})?\b", low)):
+                    return {
+                        "intent": "incident_report",
+                        "reply": "Спасибо за уточнение! Фиксирую обращение и передаю в профильную службу.",
+                        "building": None,
+                        "room": None,
+                        "merged_issue": f"{prev_user}. Локация: {message}",
+                        "target_incident_id": None,
+                        "cited_incident_ids": [],
+                        "provider_used": "extractive_fallback",
+                        "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    }
 
         is_question = "?" in low or bool(
             re.match(r"^(?:что|где|какие|какой|сколько|почему|когда|покажи|расскажи|подскажи|статус|сводк)\b", low)
@@ -672,6 +788,8 @@ class LLMService:
                 "reply": ans,
                 "building": None,
                 "room": None,
+                "merged_issue": None,
+                "target_incident_id": None,
                 "cited_incident_ids": cited,
                 "provider_used": "extractive_fallback",
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
@@ -686,9 +804,11 @@ class LLMService:
         if any(h in low for h in problem_hints) and len(low) >= 10:
             return {
                 "intent": "incident_report",
-                "reply": "Понял вас — фиксирую сообщение о сбое и передаю в профильную службу.",
+                "reply": "Понял вас — фиксирую обращение и передаю в профильную службу. Если нужно, можете следом прислать фото.",
                 "building": None,
                 "room": None,
+                "merged_issue": None,
+                "target_incident_id": None,
                 "cited_incident_ids": [],
                 "provider_used": "extractive_fallback",
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
@@ -697,11 +817,13 @@ class LLMService:
         return {
             "intent": "clarify",
             "reply": (
-                "Подскажите, пожалуйста, подробнее: вы хотите узнать текущую ситуацию в университете "
-                "или сообщить о конкретном сбое? Если о сбое — напишите, что случилось и в каком корпусе/аудитории."
+                "Подскажите чуть подробнее: хотите узнать обстановку в вузе или сообщить о поломке? "
+                "Если о поломке — напишите, что случилось и в каком корпусе/аудитории."
             ),
             "building": None,
             "room": None,
+            "merged_issue": None,
+            "target_incident_id": None,
             "cited_incident_ids": [],
             "provider_used": "extractive_fallback",
             "latency_ms": int((time.perf_counter() - t0) * 1000),
