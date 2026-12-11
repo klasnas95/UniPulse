@@ -220,7 +220,7 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
       <section className="min-w-0 rounded-xl border border-paper-200 bg-white p-5">
         <h2 className="font-display text-base font-bold text-ink-950">Живая подача обращения</h2>
         <p className="mt-0.5 text-xs text-ink-500">
-          Работает по тому же пайплайну, что и Telegram-бот @MegaMozgQ_bot: скрывает ПДн и сразу обновляет дашборд
+          Работает по тому же пайплайну, что и Telegram-бот @UniPuls_Bot: скрывает ПДн и сразу обновляет дашборд
         </p>
 
         <div className="mt-3 flex flex-wrap gap-1.5">

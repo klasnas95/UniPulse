@@ -342,7 +342,7 @@ export const NotificationsTab: React.FC<Props> = ({
             <li className="flex items-start gap-2">
               <Mic className="mt-0.5 h-3.5 w-3.5 shrink-0 text-signal-600" />
               <span>
-                В Telegram-боте <strong>@MegaMozgQ_bot</strong> можно отправлять жалобы текстом,{' '}
+                В Telegram-боте <strong>@UniPuls_Bot</strong> можно отправлять жалобы текстом,{' '}
                 <strong>голосовым сообщением</strong> или сразу с <strong>фото поломки</strong>.
               </span>
             </li>

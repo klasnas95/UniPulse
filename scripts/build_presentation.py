@@ -309,7 +309,7 @@ def build(out_path: Path = OUT_PPTX) -> Path:
     add_text(s1, 6.94, 5.26, 5.60, 0.28, "ЖИВАЯ ЭКОСИСТЕМА · 24/24 АВТОТЕСТА PYTEST", size=9.5, bold=True, color=MINT_BRIGHT, font_name=FONT_MONO)
     add_text(
         s1, 6.94, 5.58, 5.60, 0.64,
-        "Веб-портал + Админ-панель (111 / 222) · @MegaMozgQ_bot · @UniPulseAdm_Bot\nГолос оффлайн (faster-whisper) · Фото · Обратный Push · PDF проректору",
+        "Веб-портал + Админ-панель (111 / 222) · @UniPuls_Bot · @UniPulseAdm_Bot\nГолос оффлайн (faster-whisper) · Фото · Обратный Push · PDF проректору",
         size=11, color=INK_LIGHT, line_spacing=1.25,
     )
     add_footer(s1, 1, dark=True)
@@ -463,7 +463,7 @@ def build(out_path: Path = OUT_PPTX) -> Path:
 
     channels = [
         ("Веб-портал ЧГУ", "Пульс, ИИ-Аналитик, Загрузка CSV, Качество ИИ, «Уведомления» с чатом пользователей (Щит ПДн) и отдельный вход в Админ-панель.", "React + FastAPI"),
-        ("Студенческий бот @MegaMozgQ_bot", "Принимает текст, голосовые (оффлайн faster-whisper), фото поломок, понимает «можно прикрепить фото?», разделяет 2+ проблемы.", "aiogram 3 + Whisper"),
+        ("Студенческий бот @UniPuls_Bot", "Принимает текст, голосовые (оффлайн faster-whisper), фото поломок, понимает «можно прикрепить фото?», разделяет 2+ проблемы.", "aiogram 3 + Whisper"),
         ("Студенческий Mini App (/miniapp)", "Нативное окно внутри Telegram: ИИ-чат с историей, быстрая подача сбоя и живой Пульс с кнопкой «У меня тоже (+1)».", "Telegram WebApp"),
         ("Служебный бот @UniPulseAdm_Bot + /admin-miniapp", "Мгновенные алерты с фото и TG ID автора, статусы «Решается · 14:00» / «Решена», PDF-записка и синхронные чаты операторов 111 ↔ 222.", "Dual Admin Ops"),
     ]
@@ -677,7 +677,7 @@ def build(out_path: Path = OUT_PPTX) -> Path:
             "Замер точности и SLA на живом потоке обращений.",
         ], False),
         ("ЭТАП 2 · 2–3 МЕСЯЦА", "Живые каналы и UComplex", "Единое окно студентов и служб", [
-            "Запуск готовых ботов @MegaMozgQ_bot и @UniPulseAdm_Bot с голосом и фото.",
+            "Запуск готовых ботов @UniPuls_Bot и @UniPulseAdm_Bot с голосом и фото.",
             "Интеграция по REST API / вебхуку с порталом UComplex и почтой служб.",
             "Развёртывание локальной LLM и Whisper на внутреннем GPU-сервере ЧГУ (152-ФЗ).",
             "Автоматические Push-уведомления и проверка закрытия студентами.",
@@ -725,7 +725,7 @@ def build(out_path: Path = OUT_PPTX) -> Path:
 
     cards_12 = [
         ("Открытый репозиторий GitHub", "github.com/klasnas95/UniPulse", "Запуск за 3 команды · Docker · README · 24/24 автотеста pytest", 12.5),
-        ("Живые боты и Mini App", "@MegaMozgQ_bot\n@UniPulseAdm_Bot", "Готовы прямо сейчас принять голосовое, фото или 2 проблемы в 1 сообщении!", 12.5),
+        ("Живые боты и Mini App", "@UniPuls_Bot\n@UniPulseAdm_Bot", "Готовы прямо сейчас принять голосовое, фото или 2 проблемы в 1 сообщении!", 12.5),
         ("Доказанное качество ИИ", "96.0% · 93.5% ARI · 1.2 с", "Проверено на 100 новых (Holdout) и всех 495 обращениях · 0% утечки ПДн", 12.5),
     ]
     for i, (h, main, sub, msz) in enumerate(cards_12):
