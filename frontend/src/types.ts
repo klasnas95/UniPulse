@@ -38,6 +38,7 @@ export interface AppealRecord {
   category: string;
   classification_confidence: number;
   incident_id: string | null;
+  photo_url?: string | null;
 }
 
 export interface ProblemTribunal {
@@ -99,6 +100,9 @@ export interface IncidentCard {
   public_status_message?: string;
   operator_note: string;
   updated_by?: string;
+  photo_urls?: string[];
+  verified_ok_count?: number;
+  reopened_count?: number;
   generation_mode: string;
   hallucination_check_passed: boolean;
   pii_redacted_in_cluster: number;
@@ -189,6 +193,39 @@ export interface AdminChatMessage {
   source: string;
   incident_id?: string | null;
   created_at: string;
+}
+
+export interface ReporterEntry {
+  tg_id?: number | null;
+  username?: string;
+  name?: string;
+  appeal_id: string;
+  channel: string;
+  created_at: string;
+}
+
+export interface CommunityChatMessage {
+  id: string;
+  author_name: string;
+  text: string;
+  incident_id?: string | null;
+  pii_redacted?: number;
+  created_at: string;
+}
+
+export interface OfficialMemoResponse {
+  memo_number: string;
+  date: string;
+  addressee: string;
+  from_unit: string;
+  subject: string;
+  body: string;
+  incident_id: string;
+  department: string;
+  sla_hours: number;
+  appeals_count: number;
+  cited_ids: string[];
+  provider_used: string;
 }
 
 export interface AnalystChatResponse {

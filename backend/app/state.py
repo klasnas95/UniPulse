@@ -16,6 +16,7 @@ from .csv_loader import load_appeals_csv, load_departments_csv
 from .entity_extractor import extract_entities, normalize_text_for_matching
 from .evaluator import evaluate_all_labeled, evaluate_new_100, evaluate_on_dataset
 from .llm_service import build_extractive_card
+from .media_service import describe_photo_with_llm, save_uploaded_photo, transcribe_voice_bytes
 from .models import (
     AdminChatMessage,
     AdminChatPostRequest,
@@ -24,10 +25,14 @@ from .models import (
     AnalystChatResponse,
     BotSupportRequest,
     BotSupportResponse,
+    CommunityChatMessage,
+    CommunityChatPostRequest,
     Department,
     EvaluationReport,
     IncidentCard,
+    IncidentVerifyRequest,
     LiveAppealInput,
+    OfficialMemoResponse,
     OperatorActionRequest,
     SettingsUpdateRequest,
 )
@@ -79,9 +84,160 @@ class AppState:
         self._admin_chat: list[AdminChatMessage] = []
         self._admin_chat_seq: int = 0
         self.admin_chat_revision: int = 1
+        self._watchers_path: Path = DATA_DIR / ".student_watchers.json"
+        self._incident_watchers: dict[str, list[dict[str, Any]]] = {}
+        self._student_events: list[dict[str, Any]] = []
+        self._student_event_seq: int = 0
+        self._community_chat_path: Path = DATA_DIR / ".community_chat.json"
+        self._community_chat: list[CommunityChatMessage] = []
+        self._community_chat_seq: int = 0
+        self.community_chat_revision: int = 1
         self._lock = threading.RLock()
         self._load_default_departments()
         self._load_admin_chat()
+        self._load_watchers()
+        self._load_community_chat()
+
+    def _load_watchers(self) -> None:
+        if not self._watchers_path.exists():
+            return
+        try:
+            raw = json.loads(self._watchers_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self._incident_watchers = {
+                    str(k): [x for x in v if isinstance(x, dict)]
+                    for k, v in raw.items()
+                    if isinstance(v, list)
+                }
+        except Exception:
+            self._incident_watchers = {}
+
+    def _save_watchers(self) -> None:
+        try:
+            self._watchers_path.parent.mkdir(parents=True, exist_ok=True)
+            self._watchers_path.write_text(
+                json.dumps(self._incident_watchers, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _record_watcher(
+        self,
+        incident_id: str | None,
+        tg_id: int | None,
+        username: str | None,
+        name: str | None,
+        appeal_id: str,
+        channel: str,
+    ) -> dict[str, Any] | None:
+        if not incident_id or (tg_id is None and not username and not name):
+            return None
+        entry = {
+            "tg_id": tg_id,
+            "username": (username or "").strip().lstrip("@"),
+            "name": (name or "").strip(),
+            "appeal_id": appeal_id,
+            "channel": channel,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        lst = self._incident_watchers.setdefault(incident_id, [])
+        lst.insert(0, entry)
+        if len(lst) > 100:
+            self._incident_watchers[incident_id] = lst[:100]
+        self._save_watchers()
+        return entry
+
+    def get_admin_reporters(self) -> dict[str, list[dict[str, Any]]]:
+        with self._lock:
+            return {k: list(v) for k, v in self._incident_watchers.items()}
+
+    def _push_student_event(
+        self,
+        event_type: str,
+        card: IncidentCard,
+        notice: str,
+    ) -> None:
+        watchers = self._incident_watchers.get(card.incident_id, [])
+        tg_ids = list(dict.fromkeys(int(w["tg_id"]) for w in watchers if w.get("tg_id")))
+        if not tg_ids:
+            return
+        self._student_event_seq += 1
+        ev = {
+            "event_id": self._student_event_seq,
+            "event_type": event_type,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "tg_ids": tg_ids,
+            "incident_id": card.incident_id,
+            "title": card.title,
+            "department": card.department,
+            "status": card.status,
+            "resolution_eta": card.resolution_eta,
+            "notice": notice,
+        }
+        self._student_events.append(ev)
+        if len(self._student_events) > 200:
+            self._student_events = self._student_events[-200:]
+
+    def get_student_events(self, after_id: int = 0) -> dict[str, Any]:
+        with self._lock:
+            events = [e for e in self._student_events if e["event_id"] > after_id]
+            return {"events": events, "latest_id": self._student_event_seq}
+
+    def _load_community_chat(self) -> None:
+        if not self._community_chat_path.exists():
+            return
+        try:
+            raw = json.loads(self._community_chat_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                msgs = [CommunityChatMessage(**item) for item in raw[-200:] if isinstance(item, dict)]
+                self._community_chat = msgs
+                self._community_chat_seq = len(msgs)
+        except Exception:
+            self._community_chat = []
+
+    def _save_community_chat(self) -> None:
+        try:
+            self._community_chat_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = [m.model_dump() for m in self._community_chat[-200:]]
+            self._community_chat_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def get_community_chat(self, limit: int = 100) -> dict[str, Any]:
+        with self._lock:
+            items = self._community_chat[-limit:]
+            return {
+                "messages": [m.model_dump() for m in items],
+                "revision": self.community_chat_revision,
+                "count": len(self._community_chat),
+            }
+
+    def post_community_chat(self, req: CommunityChatPostRequest) -> CommunityChatMessage:
+        with self._lock:
+            clean_text = req.text.strip()
+            if not clean_text:
+                raise ValueError("Сообщение не может быть пустым.")
+            masked, matches = self.pipeline.pii_shield.redact(clean_text, use_ner=False)
+            self._community_chat_seq += 1
+            msg = CommunityChatMessage(
+                id=f"PUB-{self._community_chat_seq:04d}",
+                author_name=(req.author_name or "Студент").strip()[:60] or "Студент",
+                text=masked,
+                incident_id=(req.incident_id or "").strip() or None,
+                pii_redacted=len(matches),
+                created_at=datetime.now(timezone.utc).isoformat(),
+            )
+            self._community_chat.append(msg)
+            if len(self._community_chat) > 200:
+                self._community_chat = self._community_chat[-200:]
+            self.community_chat_revision += 1
+            self.revision += 1
+            self._save_community_chat()
+            return msg
 
     def _load_admin_chat(self) -> None:
         if not self._admin_chat_path.exists():
@@ -280,13 +436,27 @@ class AppState:
             outcome = self.pipeline.ingest_live_appeal(res, payload)
             inc: IncidentCard | None = outcome.get("matched_incident")
             outcome["status_notice"] = build_status_notice(inc)
+            watcher = self._record_watcher(
+                incident_id=inc.incident_id if inc else None,
+                tg_id=payload.reporter_tg_id,
+                username=payload.reporter_username,
+                name=payload.reporter_name,
+                appeal_id=outcome["appeal"].id,
+                channel=payload.channel,
+            )
             self.revision += 1
+            extra: dict[str, Any] = {}
+            if payload.photo_url:
+                extra["photo_url"] = payload.photo_url
+            if watcher:
+                extra["reporter"] = watcher
             self._push_admin_event(
                 event_type="live_appeal",
                 appeal_id=outcome["appeal"].id,
                 text_masked=outcome["appeal"].text_masked,
                 channel=payload.channel,
                 incident=inc,
+                extra=extra or None,
             )
             return outcome
 
@@ -296,6 +466,10 @@ class AppState:
             card = next((c for c in res.incidents if c.incident_id == incident_id), None)
             if card is None:
                 raise KeyError(f"Инцидент {incident_id} не найден")
+            prev_status = card.status
+            prev_eta = card.resolution_eta
+            prev_msg = card.public_status_message
+
             if action.status is not None:
                 card.status = action.status
             if action.department is not None:
@@ -311,7 +485,231 @@ class AppState:
                 card.updated_by = action.updated_by.strip()
             card.updated_at = datetime.now(timezone.utc).isoformat()
             self.revision += 1
+
+            # Автоматический Push всем студентам, которые жаловались на эту проблему
+            if card.status == "in_progress" and (
+                prev_status != "in_progress"
+                or card.resolution_eta != prev_eta
+                or card.public_status_message != prev_msg
+            ):
+                self._push_student_event("student_notify", card, build_status_notice(card))
+            elif card.status == "resolved" and prev_status != "resolved":
+                self._push_student_event("student_verify", card, build_status_notice(card))
+
             return card.model_dump()
+
+    def verify_incident(self, incident_id: str, req: IncidentVerifyRequest) -> dict[str, Any]:
+        """Обратная проверка студентом после статуса «Решена»: 👍 Да -> подтверждено, 👎 Нет -> авто-переоткрытие."""
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+            card = next((c for c in res.incidents if c.incident_id == incident_id), None)
+            if card is None:
+                raise KeyError(f"Инцидент {incident_id} не найден")
+            now_iso = datetime.now(timezone.utc).isoformat()
+            who = (
+                f"@{req.reporter_username.lstrip('@')}"
+                if req.reporter_username
+                else (req.reporter_name or (f"ID {req.reporter_tg_id}" if req.reporter_tg_id else "Студент"))
+            )
+            reporter_info = {
+                "tg_id": req.reporter_tg_id,
+                "username": (req.reporter_username or "").lstrip("@"),
+                "name": req.reporter_name or "",
+            }
+            if req.ok:
+                card.verified_ok_count += 1
+                card.updated_at = now_iso
+                self.revision += 1
+                self._push_admin_event(
+                    event_type="student_verified",
+                    appeal_id=card.incident_id,
+                    text_masked=f"{who} подтвердил, что проблема решена 👍",
+                    channel="telegram" if req.reporter_tg_id else "web",
+                    incident=card,
+                    extra={"reporter": reporter_info},
+                )
+            else:
+                card.reopened_count += 1
+                card.status = "in_progress" if card.resolution_eta else "new"
+                note_bit = f"Переоткрыто ({who}): проблема сохраняется"
+                if req.comment and req.comment.strip():
+                    note_bit += f" — {req.comment.strip()[:140]}"
+                card.operator_note = (
+                    f"{card.operator_note} | {note_bit}".strip(" |")
+                    if card.operator_note
+                    else note_bit
+                )
+                card.is_live_updated = True
+                card.updated_at = now_iso
+                self.revision += 1
+                self._push_admin_event(
+                    event_type="student_reopen",
+                    appeal_id=card.incident_id,
+                    text_masked=f"{who} сообщил, что проблема всё ещё не устранена 👎",
+                    channel="telegram" if req.reporter_tg_id else "web",
+                    incident=card,
+                    extra={"reporter": reporter_info},
+                )
+            return card.model_dump()
+
+    def ingest_photo_appeal(
+        self,
+        image_bytes: bytes,
+        caption: str = "",
+        building: str | None = None,
+        room: str | None = None,
+        channel: str = "telegram_photo",
+        reporter_tg_id: int | None = None,
+        reporter_username: str | None = None,
+        reporter_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Сохраняет фото поломки, опционально описывает его через Vision LLM и фиксирует обращение."""
+        photo_url, _disk_path, jpeg_bytes = save_uploaded_photo(image_bytes)
+        clean_caption = (caption or "").strip()
+        vision_desc = ""
+        if len(clean_caption) < 20:
+            vision_desc = describe_photo_with_llm(jpeg_bytes, self.config.llm, caption=clean_caption)
+
+        if clean_caption and vision_desc:
+            full_text = f"{clean_caption} [По фото: {vision_desc}]"
+        elif clean_caption:
+            full_text = clean_caption
+        elif vision_desc:
+            full_text = f"Фото неисправности: {vision_desc}"
+        else:
+            full_text = "Приложено фото неисправности в университете (требуется осмотр службой)"
+
+        outcome = self.add_live_appeal(
+            LiveAppealInput(
+                text=full_text,
+                building=building,
+                room=room,
+                channel=channel,
+                photo_url=photo_url,
+                reporter_tg_id=reporter_tg_id,
+                reporter_username=reporter_username,
+                reporter_name=reporter_name,
+            )
+        )
+        outcome["photo_url"] = photo_url
+        outcome["vision_description"] = vision_desc
+        return outcome
+
+    def ingest_voice_appeal(
+        self,
+        audio_bytes: bytes,
+        filename: str = "voice.ogg",
+        channel: str = "telegram_voice",
+        reporter_tg_id: int | None = None,
+        reporter_username: str | None = None,
+        reporter_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Распознаёт голосовую жалобу на русском (локальный faster-whisper) и фиксирует обращение."""
+        transcript, engine = transcribe_voice_bytes(audio_bytes, filename=filename)
+        outcome = self.add_live_appeal(
+            LiveAppealInput(
+                text=transcript,
+                channel=channel,
+                reporter_tg_id=reporter_tg_id,
+                reporter_username=reporter_username,
+                reporter_name=reporter_name,
+            )
+        )
+        outcome["transcript"] = transcript
+        outcome["stt_engine"] = engine
+        return outcome
+
+    def generate_official_memo(self, incident_id: str) -> tuple[OfficialMemoResponse, IncidentCard]:
+        """Генерирует официальную служебную записку проректору ЧГУ по выбранной проблеме (с проверкой ID)."""
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+            card = next((c for c in res.incidents if c.incident_id == incident_id), None)
+            if card is None:
+                raise KeyError(f"Инцидент {incident_id} не найден")
+            dept_obj = next((d for d in res.departments if d.name == card.department), None)
+
+        sla_hours = dept_obj.sla_hours if dept_obj else 24
+        dept_low = card.department.lower()
+        if any(k in dept_low for k in ("цифров", "телекоммуникац", "информацион", "ит")):
+            addressee = "Проректору по цифровой трансформации и информатизации"
+        elif any(k in dept_low for k in ("учебн", "деканат", "студенческ", "научн", "библиотек")):
+            addressee = "Проректору по учебной работе"
+        elif any(k in dept_low for k in ("общежит", "столов", "пищеблок", "социальн", "молодёж")):
+            addressee = "Проректору по социальной и воспитательной работе"
+        else:
+            addressee = "Проректору по административно-хозяйственной работе"
+
+        loc = ", ".join(
+            x
+            for x in (
+                card.building,
+                f"ауд. {card.room}" if card.room and card.room[0].isdigit() else card.room,
+            )
+            if x
+        ) or "объектах кампуса ЧГУ"
+
+        today_ru = datetime.now().strftime("%d.%m.%Y")
+        memo_num = f"СЗ-{card.incident_id}-{datetime.now().strftime('%m%d')}"
+        cited = list(card.appeal_ids[:30])
+        ids_inline = ", ".join(cited[:8]) + (f" и др. (всего {len(card.appeal_ids)})" if len(card.appeal_ids) > 8 else "")
+        eta_bit = f" Текущий ориентир восстановления — {card.resolution_eta}." if card.resolution_eta else ""
+        causal_bit = f" {card.evidence.causal_link_ru}" if card.evidence.causal_link_ru else ""
+        related_bit = f"\nРекомендуемое взаимодействие со смежными подразделениями: {dept_obj.related_units}." if (dept_obj and dept_obj.related_units) else ""
+
+        fallback_body = (
+            f"Довожу до Вашего сведения, что в системе мониторинга обращений UniPulse в период "
+            f"с {card.date_first} по {card.date_last} зафиксирован повторяющийся инцидент [{card.incident_id}]: "
+            f"«{card.title}» (локация: {loc}). Всего поступило {card.appeals_count} связанных обращений "
+            f"(подтверждённые ID: {ids_inline}).\n\n"
+            f"Анализ обращений показывает следующее: {card.summary}{causal_bit} "
+            f"Обоснование объединения: {card.evidence.explanation_ru}\n\n"
+            f"В целях оперативного устранения неисправности и соблюдения нормативного срока реагирования "
+            f"(SLA — {sla_hours} ч.) прошу поручить подразделению «{card.department}» выполнить следующие меры: "
+            f"{card.recommended_action}.{eta_bit}{related_bit}\n\n"
+            f"Персональные данные заявителей автоматически обезличены до анализа в соответствии с 152-ФЗ."
+        )
+
+        body = fallback_body
+        provider_used = "extractive_fallback"
+
+        # Если активна LLM — предлагаем сформулировать деловой текст ещё глаже, сохраняя все реальные факты и ID
+        if self.config.llm.provider != "extractive_fallback":
+            try:
+                sys_p = (
+                    "Ты помощник проректора ЧГУ им. А.А. Кадырова. Напиши текст служебной записки "
+                    "(3 коротких абзаца строго официально-деловым стилем, без шапки и подписи). "
+                    "Запрещено выдумывать числа, даты или ID, которых нет во входных данных."
+                )
+                user_p = (
+                    f"Инцидент: {card.incident_id} — {card.title}\n"
+                    f"Локация: {loc}\nПериод: {card.date_first} — {card.date_last}\n"
+                    f"Количество обращений: {card.appeals_count} (ID: {ids_inline})\n"
+                    f"Служба: {card.department} (SLA {sla_hours} ч.)\n"
+                    f"Суть: {card.summary}\nРекомендация: {card.recommended_action}\n"
+                    f"Доп. контекст: {card.evidence.explanation_ru}{causal_bit}{eta_bit}"
+                )
+                llm_txt, mode = self.pipeline.llm._call_with_fallback(sys_p, user_p, max_tokens=500, json_mode=False)
+                if llm_txt and len(llm_txt.strip()) >= 120 and card.incident_id in llm_txt:
+                    body = llm_txt.strip()
+                    provider_used = mode
+            except Exception:
+                pass
+
+        memo = OfficialMemoResponse(
+            memo_number=memo_num,
+            date=today_ru,
+            addressee=addressee,
+            from_unit="Оперативный центр мониторинга обращений UniPulse",
+            subject=f"Об устранении инцидента «{card.title}» ({card.incident_id})",
+            body=body,
+            incident_id=card.incident_id,
+            department=card.department,
+            sla_hours=sla_hours,
+            appeals_count=card.appeals_count,
+            cited_ids=cited,
+            provider_used=provider_used,
+        )
+        return memo, card
 
     def detach_appeal(self, incident_id: str, appeal_id: str) -> AnalysisResult:
         """Human-in-the-Loop: оператор открепляет ошибочное обращение из карточки."""
@@ -607,16 +1005,34 @@ class AppState:
                     building=ai.get("building"),
                     room=ai.get("room"),
                     channel=req.channel,
+                    photo_url=req.photo_url,
+                    reporter_tg_id=req.reporter_tg_id,
+                    reporter_username=req.reporter_username,
+                    reporter_name=req.user_name,
                 ),
             )
             inc_for_ev: IncidentCard | None = outcome.get("matched_incident")
+            watcher = self._record_watcher(
+                incident_id=inc_for_ev.incident_id if inc_for_ev else None,
+                tg_id=req.reporter_tg_id,
+                username=req.reporter_username,
+                name=req.user_name,
+                appeal_id=outcome["appeal"].id,
+                channel=req.channel,
+            )
             self.revision += 1
+            extra: dict[str, Any] = {}
+            if req.photo_url:
+                extra["photo_url"] = req.photo_url
+            if watcher:
+                extra["reporter"] = watcher
             self._push_admin_event(
                 event_type="live_appeal",
                 appeal_id=outcome["appeal"].id,
                 text_masked=outcome["appeal"].text_masked,
                 channel=req.channel,
                 incident=inc_for_ev,
+                extra=extra or None,
             )
 
         appeal = outcome["appeal"]

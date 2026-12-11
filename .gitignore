@@ -34,3 +34,6 @@ skills-lock.json
 *.log
 data/.admin_bot_chats.json
 data/.admin_chat.json
+data/.student_watchers.json
+data/.community_chat.json
+data/uploads/

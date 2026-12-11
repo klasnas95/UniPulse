@@ -5,16 +5,28 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
+  FileText,
   Loader2,
   Lock,
   LogOut,
   MessageSquare,
   Search,
+  UserCheck,
   Wrench,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { AdminAccount, AdminId, Department, IncidentCard, IncidentStatus } from '../types';
+import type {
+  AdminAccount,
+  AdminId,
+  Department,
+  IncidentCard,
+  IncidentStatus,
+  OfficialMemoResponse,
+  ReporterEntry,
+} from '../types';
 import { AdminChatPanel } from './AdminChatPanel';
 
 const AUTH_STORAGE_KEY = 'unipulse_admin_account_v2';
@@ -97,21 +109,29 @@ export const AdminCabinetTab: React.FC<Props> = ({
   const [msgDrafts, setMsgDrafts] = useState<Record<string, string>>({});
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [reportersMap, setReportersMap] = useState<Record<string, ReporterEntry[]>>({});
+  const [memoLoadingId, setMemoLoadingId] = useState<string | null>(null);
+  const [activeMemo, setActiveMemo] = useState<OfficialMemoResponse | null>(null);
+  const [memoCopied, setMemoCopied] = useState(false);
 
   const adminId: AdminId | null = account?.admin_id ?? null;
 
-  // Фоновый счётчик новых сообщений в чате 111 <-> 222
+  // Фоновый счётчик новых сообщений в чатах + список авторов (TG ID) для админов
   useEffect(() => {
     if (!adminId) return;
     let cancelled = false;
     const check = async () => {
       try {
-        const resp = await api.getAdminChat(100);
+        const [resp, repRes] = await Promise.all([
+          api.getAdminChat(100),
+          api.getAdminReporters(),
+        ]);
         if (cancelled) return;
         setChatCount(resp.count);
         if (section === 'chat') {
           setSeenChatCount(resp.count);
         }
+        setReportersMap(repRes.reporters || {});
       } catch {
         // ignore transient errors
       }
@@ -125,6 +145,29 @@ export const AdminCabinetTab: React.FC<Props> = ({
       window.clearInterval(id);
     };
   }, [adminId, section]);
+
+  const handleOpenMemo = async (incidentId: string) => {
+    setMemoLoadingId(incidentId);
+    setMemoCopied(false);
+    try {
+      const memo = await api.generateOfficialMemo(incidentId);
+      setActiveMemo(memo);
+    } finally {
+      setMemoLoadingId(null);
+    }
+  };
+
+  const handleCopyMemo = async () => {
+    if (!activeMemo) return;
+    const full = `${activeMemo.addressee}\nОт: ${activeMemo.from_unit}\n\nСЛУЖЕБНАЯ ЗАПИСКА № ${activeMemo.memo_number} от ${activeMemo.date}\nТема: ${activeMemo.subject}\n\n${activeMemo.body}`;
+    try {
+      await navigator.clipboard.writeText(full);
+      setMemoCopied(true);
+      window.setTimeout(() => setMemoCopied(false), 2500);
+    } catch {
+      // ignore
+    }
+  };
 
   const unreadChat = section === 'chat' ? 0 : Math.max(0, chatCount - seenChatCount);
 
@@ -679,7 +722,74 @@ export const AdminCabinetTab: React.FC<Props> = ({
                           <X className="h-3.5 w-3.5" />
                           Отклонить
                         </button>
+
+                        <button
+                          type="button"
+                          disabled={memoLoadingId === card.incident_id}
+                          onClick={() => handleOpenMemo(card.incident_id)}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-paper-200 bg-paper-50 px-3 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50"
+                        >
+                          {memoLoadingId === card.incident_id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-signal-600" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5 text-signal-600" />
+                          )}
+                          Служебная записка
+                        </button>
                       </div>
+
+                      {/* Прикреплённые фото и известные авторы (Telegram ID — только для админа) */}
+                      {((card.photo_urls && card.photo_urls.length > 0) ||
+                        (reportersMap[card.incident_id]?.length ?? 0) > 0) && (
+                        <div className="space-y-2 border-t border-paper-100 pt-2.5">
+                          {card.photo_urls && card.photo_urls.length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              {card.photo_urls.map((url) => (
+                                <a
+                                  key={url}
+                                  href={url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="block h-16 w-24 overflow-hidden rounded-lg border border-paper-200 bg-paper-50 hover:border-ink-900"
+                                >
+                                  <img
+                                    src={url}
+                                    alt="Фото поломки"
+                                    className="h-full w-full object-cover"
+                                    loading="lazy"
+                                  />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+
+                          {(reportersMap[card.incident_id]?.length ?? 0) > 0 && (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-600">
+                              <span className="inline-flex items-center gap-1 font-medium text-ink-800">
+                                <UserCheck className="h-3.5 w-3.5 text-signal-600" />
+                                Авторы (для Push):
+                              </span>
+                              {reportersMap[card.incident_id].slice(0, 6).map((r, i) => {
+                                const label = [
+                                  r.username ? `@${r.username}` : null,
+                                  r.name || null,
+                                  r.tg_id ? `ID ${r.tg_id}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ');
+                                return (
+                                  <span
+                                    key={`${r.appeal_id}-${i}`}
+                                    className="rounded border border-paper-200 bg-paper-50 px-2 py-0.5 font-mono text-[10px] text-ink-800"
+                                  >
+                                    {label || r.appeal_id}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="grid gap-2 border-t border-paper-100 pt-3 sm:grid-cols-2">
                         <select
@@ -725,6 +835,77 @@ export const AdminCabinetTab: React.FC<Props> = ({
             )}
           </div>
         </>
+      )}
+
+      {/* Модальное окно «Служебная записка проректору» */}
+      {activeMemo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/60 p-3 backdrop-blur-sm sm:p-5"
+          onClick={() => setActiveMemo(null)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-paper-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-paper-200 px-5 py-3.5">
+              <div className="min-w-0">
+                <div className="font-mono text-[11px] text-signal-600">
+                  СЛУЖЕБНАЯ ЗАПИСКА · № {activeMemo.memo_number} · {activeMemo.date}
+                </div>
+                <h2 className="truncate font-display text-base font-bold text-ink-950">
+                  {activeMemo.subject}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveMemo(null)}
+                className="rounded-lg p-1.5 text-ink-500 hover:bg-paper-100 hover:text-ink-950"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-5 text-xs leading-relaxed text-ink-900 sm:text-sm">
+              <div className="ml-auto max-w-xs rounded-lg border border-paper-200 bg-paper-50 p-3 text-xs">
+                <div className="font-semibold text-ink-950">{activeMemo.addressee}</div>
+                <div className="text-ink-600">ФГБОУ ВО «ЧГУ им. А.А. Кадырова»</div>
+                <div className="mt-1 text-ink-500">От: {activeMemo.from_unit}</div>
+              </div>
+
+              <div className="whitespace-pre-wrap rounded-lg border border-paper-200 bg-white p-4 text-xs leading-relaxed text-ink-900 sm:text-sm">
+                {activeMemo.body}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-500">
+                <span>
+                  Служба: <strong className="text-ink-800">{activeMemo.department}</strong> · SLA{' '}
+                  {activeMemo.sla_hours} ч · ID: {activeMemo.cited_ids.slice(0, 6).join(', ')}
+                </span>
+                <span className="font-mono text-[10px] text-ink-400">
+                  {activeMemo.provider_used}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-paper-200 bg-paper-50 px-5 py-3">
+              <button
+                type="button"
+                onClick={handleCopyMemo}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-paper-200 bg-white px-3.5 py-1.5 text-xs font-medium text-ink-900 hover:border-ink-900"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {memoCopied ? 'Скопировано!' : 'Копировать текст'}
+              </button>
+              <a
+                href={`/api/incidents/${encodeURIComponent(activeMemo.incident_id)}/memo/pdf`}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-ink-950 px-4 py-1.5 text-xs font-semibold text-white hover:bg-ink-800"
+              >
+                <Download className="h-3.5 w-3.5 text-teal-300" />
+                Скачать PDF
+              </a>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );

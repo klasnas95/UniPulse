@@ -53,6 +53,7 @@ class AppealRecord(BaseModel):
     category: str = "Общее"
     classification_confidence: float = 0.0
     incident_id: str | None = None
+    photo_url: str | None = None
 
 
 class ProblemTribunal(BaseModel):
@@ -109,6 +110,9 @@ class IncidentCard(BaseModel):
     public_status_message: str = ""
     operator_note: str = ""
     updated_by: str = ""
+    photo_urls: list[str] = Field(default_factory=list)
+    verified_ok_count: int = 0
+    reopened_count: int = 0
     generation_mode: str = "extractive_fallback"
     hallucination_check_passed: bool = True
     pii_redacted_in_cluster: int = 0
@@ -193,6 +197,9 @@ class BotSupportRequest(BaseModel):
     history: list[AnalystChatMessage] = Field(default_factory=list)
     channel: str = "telegram"
     user_name: str | None = None
+    reporter_tg_id: int | None = None
+    reporter_username: str | None = None
+    photo_url: str | None = None
 
 
 class BotSupportResponse(BaseModel):
@@ -239,6 +246,48 @@ class LiveAppealInput(BaseModel):
     room: str | None = None
     date: str | None = None
     channel: str = "telegram"
+    photo_url: str | None = None
+    reporter_tg_id: int | None = None
+    reporter_username: str | None = None
+    reporter_name: str | None = None
+
+
+class IncidentVerifyRequest(BaseModel):
+    ok: bool
+    reporter_tg_id: int | None = None
+    reporter_username: str | None = None
+    reporter_name: str | None = None
+    comment: str | None = None
+
+
+class CommunityChatMessage(BaseModel):
+    id: str
+    author_name: str
+    text: str
+    incident_id: str | None = None
+    pii_redacted: int = 0
+    created_at: str
+
+
+class CommunityChatPostRequest(BaseModel):
+    author_name: str = Field(default="Студент", min_length=1, max_length=60)
+    text: str = Field(..., min_length=1, max_length=1500)
+    incident_id: str | None = None
+
+
+class OfficialMemoResponse(BaseModel):
+    memo_number: str
+    date: str
+    addressee: str
+    from_unit: str
+    subject: str
+    body: str
+    incident_id: str
+    department: str
+    sla_hours: int
+    appeals_count: int
+    cited_ids: list[str] = Field(default_factory=list)
+    provider_used: str = "extractive_fallback"
 
 
 class OperatorActionRequest(BaseModel):

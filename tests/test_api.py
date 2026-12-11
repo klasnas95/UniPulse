@@ -312,3 +312,102 @@ def test_evaluate_new_100_and_all_datasets() -> None:
     assert dall["total_samples"] == 495
     assert dall["classification_accuracy"] >= 0.85
     assert all(st["passed"] for st in dall["stress_tests"])
+
+
+def test_student_push_verify_reopen_reporters_memo_photo_and_community_chat() -> None:
+    import io
+    from PIL import Image
+    from backend.app.main import state as app_state
+
+    prev_watchers = {k: list(v) for k, v in app_state._incident_watchers.items()}
+    prev_pub = list(app_state._community_chat)
+    prev_pub_seq = app_state._community_chat_seq
+    prev_w_disk = app_state._watchers_path.read_text(encoding="utf-8") if app_state._watchers_path.exists() else None
+    prev_c_disk = app_state._community_chat_path.read_text(encoding="utf-8") if app_state._community_chat_path.exists() else None
+    created_photo_path = None
+
+    try:
+        client.post("/api/analyze/preset/chgu_v2", params={"use_llm": "false"})
+        client.post("/api/settings", json={"provider": "extractive_fallback"})
+
+        # 1. Студент отправляет фото с TG ID — фото сохраняется, автор фиксируется для админа
+        img_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), color=(12, 133, 119)).save(img_buf, format="JPEG")
+        ev_s_before = client.get("/api/student-bot/events", params={"after": 0}).json()["latest_id"]
+
+        p_resp = client.post(
+            "/api/appeals/photo",
+            files={"photo_file": ("broken.jpg", img_buf.getvalue(), "image/jpeg")},
+            data={
+                "caption": "В ауд. 3-21 на Дудаева не работает интернет и роутер мигает красным",
+                "reporter_tg_id": "777001122",
+                "reporter_username": "student_demo",
+                "reporter_name": "Ислам",
+            },
+        )
+        assert p_resp.status_code == 200
+        p_data = p_resp.json()
+        assert p_data["photo_url"].startswith("/api/uploads/photo_")
+        inc_id = p_data["matched_incident"]["incident_id"]
+        assert p_data["photo_url"] in p_data["matched_incident"]["photo_urls"]
+        assert client.get(p_data["photo_url"]).status_code == 200
+        created_photo_path = DATA_DIR / "uploads" / Path(p_data["photo_url"]).name
+
+        # Админ видит TG ID автора через /api/admin/reporters
+        reps = client.get("/api/admin/reporters").json()["reporters"]
+        assert any(r.get("tg_id") == 777001122 for r in reps.get(inc_id, []))
+
+        # 2. Админ ставит «Решается (15:00)» -> студенту в очередь летит student_notify!
+        client.patch(f"/api/incidents/{inc_id}", json={"status": "in_progress", "resolution_eta": "15:00"})
+        s_evs = client.get("/api/student-bot/events", params={"after": ev_s_before}).json()["events"]
+        assert any(e["event_type"] == "student_notify" and 777001122 in e["tg_ids"] for e in s_evs)
+
+        # 3. Админ ставит «Решена» -> студенту летит опрос student_verify!
+        ev_s_mid = client.get("/api/student-bot/events", params={"after": 0}).json()["latest_id"]
+        client.patch(f"/api/incidents/{inc_id}", json={"status": "resolved"})
+        s_evs2 = client.get("/api/student-bot/events", params={"after": ev_s_mid}).json()["events"]
+        assert any(e["event_type"] == "student_verify" and 777001122 in e["tg_ids"] for e in s_evs2)
+
+        # 4. Студент жмёт «👎 Всё ещё не работает» -> инцидент АВТОМАТИЧЕСКИ переоткрывается!
+        reopen = client.post(
+            f"/api/incidents/{inc_id}/verify",
+            json={"ok": False, "reporter_tg_id": 777001122, "reporter_username": "student_demo"},
+        )
+        assert reopen.status_code == 200
+        assert reopen.json()["status"] != "resolved"
+        assert reopen.json()["reopened_count"] >= 1
+
+        # 5. Генератор служебной записки проректору (JSON + кириллический PDF)
+        memo = client.post(f"/api/incidents/{inc_id}/memo")
+        assert memo.status_code == 200
+        m_data = memo.json()
+        assert m_data["incident_id"] == inc_id
+        assert "Проректору" in m_data["addressee"]
+        pdf_r = client.get(f"/api/incidents/{inc_id}/memo/pdf")
+        assert pdf_r.status_code == 200
+        assert pdf_r.content.startswith(b"%PDF")
+
+        # 6. Общий чат пользователей (только сайт) + маскировка ПДн
+        c_post = client.post(
+            "/api/community/chat",
+            json={"author_name": "Магомед", "text": "В 3-21 починили? Мой номер +7 928 123-45-67"},
+        )
+        assert c_post.status_code == 200
+        c_msg = c_post.json()
+        assert "123-45-67" not in c_msg["text"]
+        assert c_msg["pii_redacted"] >= 1
+        assert len(client.get("/api/community/chat").json()["messages"]) >= 1
+    finally:
+        app_state._incident_watchers = prev_watchers
+        app_state._community_chat = prev_pub
+        app_state._community_chat_seq = prev_pub_seq
+        if prev_w_disk is not None:
+            app_state._watchers_path.write_text(prev_w_disk, encoding="utf-8")
+        elif app_state._watchers_path.exists():
+            app_state._watchers_path.unlink()
+        if prev_c_disk is not None:
+            app_state._community_chat_path.write_text(prev_c_disk, encoding="utf-8")
+        elif app_state._community_chat_path.exists():
+            app_state._community_chat_path.unlink()
+        if created_photo_path and created_photo_path.exists():
+            created_photo_path.unlink(missing_ok=True)

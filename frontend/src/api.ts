@@ -7,10 +7,13 @@ import type {
   AnalystChatMessage,
   AnalystChatResponse,
   BotSupportResponse,
+  CommunityChatMessage,
   EvaluationReport,
   IncidentCard,
   LLMProvider,
   LLMSettingsPublic,
+  OfficialMemoResponse,
+  ReporterEntry,
 } from './types';
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -211,6 +214,37 @@ export const api = {
         sender,
         text,
         source,
+        incident_id: incidentId || null,
+      }),
+    }),
+
+  getAdminReporters: () =>
+    jsonRequest<{ reporters: Record<string, ReporterEntry[]> }>('/api/admin/reporters'),
+
+  verifyIncident: (incidentId: string, ok: boolean, reporterName?: string) =>
+    jsonRequest<IncidentCard>(`/api/incidents/${encodeURIComponent(incidentId)}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ok, reporter_name: reporterName || 'Пользователь сайта' }),
+    }),
+
+  generateOfficialMemo: (incidentId: string) =>
+    jsonRequest<OfficialMemoResponse>(`/api/incidents/${encodeURIComponent(incidentId)}/memo`, {
+      method: 'POST',
+    }),
+
+  getCommunityChat: (limit = 100) =>
+    jsonRequest<{ messages: CommunityChatMessage[]; revision: number; count: number }>(
+      `/api/community/chat?limit=${limit}`,
+    ),
+
+  postCommunityChat: (authorName: string, text: string, incidentId?: string | null) =>
+    jsonRequest<CommunityChatMessage>('/api/community/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        author_name: authorName || 'Студент',
+        text,
         incident_id: incidentId || null,
       }),
     }),

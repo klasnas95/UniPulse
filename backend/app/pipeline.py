@@ -260,6 +260,7 @@ class UniPulsePipeline:
             pii_count=len(matches),
             pii_types=local_pii,
             entities=entities,
+            photo_url=payload.photo_url,
         )
         self.classifier.classify([appeal], result.departments)
 
@@ -379,6 +380,11 @@ class UniPulsePipeline:
                 result.incidents.insert(0, new_card)
                 matched_card = new_card
                 created_new_incident = True
+
+        if matched_card is not None and payload.photo_url:
+            if payload.photo_url not in matched_card.photo_urls:
+                matched_card.photo_urls.insert(0, payload.photo_url)
+                matched_card.photo_urls = matched_card.photo_urls[:8]
 
         # Обновляем агрегаты и «Пульс»
         self._refresh_summary_and_pulse(result)

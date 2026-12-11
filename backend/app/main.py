@@ -15,12 +15,20 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import FRONTEND_DIST_DIR
-from .exporter import export_executive_pdf, export_incidents_csv, export_result_json
+from .exporter import (
+    export_executive_pdf,
+    export_incidents_csv,
+    export_official_memo_pdf,
+    export_result_json,
+)
+from .media_service import UPLOADS_DIR
 from .models import (
     AdminChatPostRequest,
     AnalystChatRequest,
     BotSupportRequest,
+    CommunityChatPostRequest,
     DetachAppealRequest,
+    IncidentVerifyRequest,
     LiveAppealInput,
     MergeIncidentsRequest,
     OperatorActionRequest,
@@ -86,20 +94,33 @@ def get_pulse_version() -> dict[str, Any]:
     top_ts = res.incidents[0].updated_at if res.incidents else ""
     top_id = res.incidents[0].incident_id if res.incidents else ""
     version = (
-        f"{res.dataset_name}:r{state.revision}:c{state.admin_chat_revision}:"
+        f"{res.dataset_name}:r{state.revision}:c{state.admin_chat_revision}:p{state.community_chat_revision}:"
         f"{res.summary.total_appeals}:{res.summary.total_incidents}:{top_id}:{top_ts}"
     )
     return {
         "version": version,
         "total_appeals": res.summary.total_appeals,
         "admin_chat_revision": state.admin_chat_revision,
+        "community_chat_revision": state.community_chat_revision,
     }
 
 
 @app.get("/api/admin-bot/events")
 def get_admin_bot_events(after: int = Query(default=0, ge=0)) -> dict[str, Any]:
-    """Лента новых живых обращений для служебного Telegram-бота айтишников."""
+    """Лента новых живых обращений и чатов для служебного Telegram-бота айтишников."""
     return state.get_admin_events(after_id=after)
+
+
+@app.get("/api/student-bot/events")
+def get_student_bot_events(after: int = Query(default=0, ge=0)) -> dict[str, Any]:
+    """Лента проактивных Push-уведомлений студентам (статус «Решается» и проверка «Решена»)."""
+    return state.get_student_events(after_id=after)
+
+
+@app.get("/api/admin/reporters")
+def get_admin_reporters() -> dict[str, Any]:
+    """Список авторов живых обращений (TG ID / @username) для Админ-панели."""
+    return {"reporters": state.get_admin_reporters()}
 
 
 @app.post("/api/analyze/preset/{preset}")
@@ -160,6 +181,132 @@ def add_live_appeal(payload: LiveAppealInput) -> dict[str, Any]:
         "match_score": outcome["match_score"],
         "summary": state.ensure_demo_loaded(use_llm=False).summary.model_dump(),
     }
+
+
+@app.post("/api/appeals/photo")
+async def add_photo_appeal(
+    photo_file: UploadFile = File(...),
+    caption: str = Form(default=""),
+    building: str | None = Form(default=None),
+    room: str | None = Form(default=None),
+    channel: str = Form(default="telegram_photo"),
+    reporter_tg_id: int | None = Form(default=None),
+    reporter_username: str | None = Form(default=None),
+    reporter_name: str | None = Form(default=None),
+) -> dict[str, Any]:
+    raw = await photo_file.read()
+    try:
+        outcome = state.ingest_photo_appeal(
+            image_bytes=raw,
+            caption=caption,
+            building=building or None,
+            room=room or None,
+            channel=channel,
+            reporter_tg_id=reporter_tg_id,
+            reporter_username=reporter_username,
+            reporter_name=reporter_name,
+        )
+        return {
+            "appeal": outcome["appeal"].model_dump(),
+            "matched_incident": (
+                outcome["matched_incident"].model_dump() if outcome["matched_incident"] else None
+            ),
+            "status_notice": outcome.get("status_notice", ""),
+            "photo_url": outcome["photo_url"],
+            "vision_description": outcome.get("vision_description", ""),
+            "created_new_incident": outcome["created_new_incident"],
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/appeals/voice")
+async def add_voice_appeal(
+    audio_file: UploadFile = File(...),
+    channel: str = Form(default="telegram_voice"),
+    reporter_tg_id: int | None = Form(default=None),
+    reporter_username: str | None = Form(default=None),
+    reporter_name: str | None = Form(default=None),
+) -> dict[str, Any]:
+    raw = await audio_file.read()
+    try:
+        outcome = state.ingest_voice_appeal(
+            audio_bytes=raw,
+            filename=audio_file.filename or "voice.ogg",
+            channel=channel,
+            reporter_tg_id=reporter_tg_id,
+            reporter_username=reporter_username,
+            reporter_name=reporter_name,
+        )
+        return {
+            "appeal": outcome["appeal"].model_dump(),
+            "matched_incident": (
+                outcome["matched_incident"].model_dump() if outcome["matched_incident"] else None
+            ),
+            "status_notice": outcome.get("status_notice", ""),
+            "transcript": outcome["transcript"],
+            "stt_engine": outcome["stt_engine"],
+            "created_new_incident": outcome["created_new_incident"],
+        }
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/uploads/{filename}")
+def serve_uploaded_media(filename: str) -> Response:
+    safe_name = Path(filename).name
+    target = UPLOADS_DIR / safe_name
+    if not safe_name or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return FileResponse(str(target), media_type="image/jpeg")
+
+
+@app.post("/api/incidents/{incident_id}/verify")
+def verify_incident(incident_id: str, req: IncidentVerifyRequest) -> dict[str, Any]:
+    try:
+        return state.verify_incident(incident_id, req)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/incidents/{incident_id}/memo")
+def create_official_memo(incident_id: str) -> dict[str, Any]:
+    try:
+        memo, _card = state.generate_official_memo(incident_id)
+        return memo.model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/incidents/{incident_id}/memo/pdf")
+def download_official_memo_pdf(incident_id: str) -> Response:
+    try:
+        memo, card = state.generate_official_memo(incident_id)
+        pdf_bytes = export_official_memo_pdf(memo, card)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="memo_{incident_id}.pdf"'
+            },
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/community/chat")
+def get_community_chat(limit: int = Query(default=100, ge=1, le=200)) -> dict[str, Any]:
+    """Общий чат пользователей (только на сайте)."""
+    return state.get_community_chat(limit=limit)
+
+
+@app.post("/api/community/chat")
+def post_community_chat(req: CommunityChatPostRequest) -> dict[str, Any]:
+    """Отправка сообщения в общий чат пользователей на сайте (с защитой ПДн)."""
+    try:
+        return state.post_community_chat(req).model_dump()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.patch("/api/incidents/{incident_id}")

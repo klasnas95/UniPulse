@@ -10,6 +10,8 @@ const ROLE_LABELS: Record<string, string> = {
 
 const CHANNEL_LABELS: Record<string, string> = {
   telegram: 'Telegram',
+  telegram_voice: 'Telegram · голос',
+  telegram_photo: 'Telegram · фото',
   miniapp: 'Mini App',
   web: 'Веб-форма',
   web_form: 'веб-форма',
@@ -170,6 +172,45 @@ export const IncidentInspector: React.FC<Props> = ({
         {card.operator_note && (
           <div className="mt-2.5 text-xs text-ink-500">
             <span className="font-medium text-ink-700">Комментарий службы:</span> {card.operator_note}
+          </div>
+        )}
+        {((card.verified_ok_count ?? 0) > 0 || (card.reopened_count ?? 0) > 0) && (
+          <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink-500">
+            {(card.verified_ok_count ?? 0) > 0 && (
+              <span className="text-signal-600">
+                👍 Подтверждено студентами: {card.verified_ok_count}
+              </span>
+            )}
+            {(card.reopened_count ?? 0) > 0 && (
+              <span className="text-signal-alert">
+                🔄 Переоткрыто студентами: {card.reopened_count}
+              </span>
+            )}
+          </div>
+        )}
+        {card.photo_urls && card.photo_urls.length > 0 && (
+          <div className="mt-3">
+            <div className="mb-1.5 text-[11px] font-medium text-ink-400">
+              Фотографии с места ({card.photo_urls.length})
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {card.photo_urls.map((url) => (
+                <a
+                  key={url}
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block h-20 w-28 overflow-hidden rounded-lg border border-paper-200 bg-paper-50 transition hover:border-ink-900"
+                >
+                  <img
+                    src={url}
+                    alt="Фото поломки"
+                    className="h-full w-full object-cover"
+                    loading="lazy"
+                  />
+                </a>
+              ))}
+            </div>
           </div>
         )}
       </div>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import io
 import logging
 import os
 import re
@@ -75,9 +76,14 @@ def _format_markdown_to_html(text: str) -> str:
     return escaped
 
 
-async def _call_support_ai(user_id: int, text: str, user_name: str | None = None) -> dict:
+async def _call_support_ai(
+    user_id: int,
+    text: str,
+    user_name: str | None = None,
+    username: str | None = None,
+) -> dict:
     history = USER_CHAT_HISTORY.get(user_id, [])[-6:]
-    async with httpx.AsyncClient(timeout=70.0) as client:
+    async with httpx.AsyncClient(timeout=70.0, trust_env=False) as client:
         resp = await client.post(
             f"{API_INTERNAL_URL}/api/bot/support",
             json={
@@ -85,6 +91,8 @@ async def _call_support_ai(user_id: int, text: str, user_name: str | None = None
                 "history": history,
                 "channel": "telegram",
                 "user_name": user_name,
+                "reporter_tg_id": user_id or None,
+                "reporter_username": username,
             },
         )
         resp.raise_for_status()
@@ -97,11 +105,22 @@ async def _call_support_ai(user_id: int, text: str, user_name: str | None = None
     return data
 
 
-async def _submit_forced_appeal(text: str) -> dict:
-    async with httpx.AsyncClient(timeout=25.0) as client:
+async def _submit_forced_appeal(
+    text: str,
+    user_id: int | None = None,
+    username: str | None = None,
+    user_name: str | None = None,
+) -> dict:
+    async with httpx.AsyncClient(timeout=25.0, trust_env=False) as client:
         resp = await client.post(
             f"{API_INTERNAL_URL}/api/appeals/live",
-            json={"text": text, "channel": "telegram"},
+            json={
+                "text": text,
+                "channel": "telegram",
+                "reporter_tg_id": user_id or None,
+                "reporter_username": username,
+                "reporter_name": user_name,
+            },
         )
         resp.raise_for_status()
         return resp.json()
@@ -174,11 +193,11 @@ async def cmd_start(message: Message) -> None:
     hi = f"Привет, {html.escape(name)}!" if name else "Привет!"
     text = (
         f"<b>{hi} Я ИИ-поддержка UniPulse · ЧГУ</b>\n\n"
-        "Пишите мне обычными сообщениями:\n"
-        "• <b>Спросите про обстановку:</b> <i>«Что и где сейчас не так?»</i>, <i>«Что во 2 корпусе?»</i>\n"
-        "• <b>Сообщите о сбое:</b> <i>«В 305 кабинете не открывается сайт»</i> — я скрою ПДн, свяжу с причиной "
-        "и сразу подниму инцидент наверх ленты.\n"
-        "• <b>Откройте Mini App</b> кнопкой ниже — там отдельный чат с ИИ, быстрая подача сбоя и кнопка «У меня тоже (+1)»."
+        "Пишите, отправляйте <b>голосовые</b> или <b>фото поломки</b> прямо сюда:\n"
+        "• <b>Спросите про обстановку:</b> <i>«Что и где сейчас не так?»</i>, <i>«Что на Дудаева?»</i>\n"
+        "• <b>Сообщите о сбое текстом, голосом 🎤 или фото 📸</b> — я скрою ПДн, передам в службу и "
+        "<b>сам пришлю вам уведомление</b>, когда службу назначат на ремонт и когда всё починят.\n"
+        "• <b>Откройте Mini App</b> кнопкой ниже — там быстрая подача сбоя и кнопка «У меня тоже (+1)»."
     )
     await message.answer(text, parse_mode="HTML", reply_markup=_main_keyboard())
 
@@ -188,12 +207,13 @@ async def cmd_ask(message: Message) -> None:
     raw = (message.text or "").partition(" ")[2].strip()
     uid = message.from_user.id if message.from_user else 0
     uname = message.from_user.first_name if message.from_user else None
+    uhandle = message.from_user.username if message.from_user else None
     if not raw:
         await message.answer("Напишите ваш вопрос — например: <i>«Что и где сейчас не так в университете?»</i>", parse_mode="HTML")
         return
     wait_msg = await message.answer("🤖 ИИ-поддержка проверяет данные...")
     try:
-        data = await _call_support_ai(uid, raw, uname)
+        data = await _call_support_ai(uid, raw, uname, uhandle)
         await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
     except Exception as exc:
         await wait_msg.edit_text(f"⚠️ Не удалось получить ответ ИИ: {exc}")
@@ -205,8 +225,11 @@ async def cmd_appeal(message: Message) -> None:
     if not raw:
         await message.answer("Напишите текст проблемы после /appeal или просто опишите её в чате с корпусом и аудиторией.")
         return
+    uid = message.from_user.id if message.from_user else None
+    uname = message.from_user.first_name if message.from_user else None
+    uhandle = message.from_user.username if message.from_user else None
     try:
-        data = await _submit_forced_appeal(raw)
+        data = await _submit_forced_appeal(raw, uid, uhandle, uname)
         await message.answer(_format_forced_intake_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
     except Exception as exc:
         await message.answer(f"⚠️ Ошибка обработки обращения: {exc}")
@@ -299,9 +322,12 @@ async def cb_demo_appeal(callback: CallbackQuery) -> None:
     await callback.answer("Отправляю тестовое сообщение...")
     if not callback.message:
         return
+    uid = callback.from_user.id if callback.from_user else None
+    uname = callback.from_user.first_name if callback.from_user else None
+    uhandle = callback.from_user.username if callback.from_user else None
     await callback.message.answer(f"📨 <i>Тестовое сообщение:</i>\n«{html.escape(sample_text)}»", parse_mode="HTML")
     try:
-        data = await _submit_forced_appeal(sample_text)
+        data = await _submit_forced_appeal(sample_text, uid, uhandle, uname)
         await callback.message.answer(
             _format_forced_intake_reply(data),
             parse_mode="HTML",
@@ -311,6 +337,132 @@ async def cb_demo_appeal(callback: CallbackQuery) -> None:
         await callback.message.answer(f"⚠️ Ошибка связи с сервером UniPulse: {exc}")
 
 
+@router.callback_query(F.data.startswith("verify:"))
+async def cb_verify_resolution(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) < 3:
+        await callback.answer("Некорректная кнопка")
+        return
+    action, inc_id = parts[1], parts[2]
+    is_ok = action == "ok"
+    uid = callback.from_user.id if callback.from_user else None
+    uname = callback.from_user.first_name if callback.from_user else None
+    uhandle = callback.from_user.username if callback.from_user else None
+    try:
+        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
+            resp = await client.post(
+                f"{API_INTERNAL_URL}/api/incidents/{inc_id}/verify",
+                json={
+                    "ok": is_ok,
+                    "reporter_tg_id": uid,
+                    "reporter_username": uhandle,
+                    "reporter_name": uname,
+                },
+            )
+            resp.raise_for_status()
+    except Exception as exc:
+        await callback.answer(f"Ошибка: {exc}", show_alert=True)
+        return
+
+    if is_ok:
+        await callback.answer("Спасибо за подтверждение! 👍")
+        if callback.message:
+            await callback.message.edit_text(  # type: ignore[union-attr]
+                f"👍 <b>Спасибо!</b> Вы подтвердили, что проблема <b>[{html.escape(inc_id)}]</b> действительно устранена.",
+                parse_mode="HTML",
+            )
+    else:
+        await callback.answer("Проблема переоткрыта и возвращена в службу!")
+        if callback.message:
+            await callback.message.edit_text(  # type: ignore[union-attr]
+                f"🔄 <b>Принято!</b> Проблема <b>[{html.escape(inc_id)}]</b> автоматически переоткрыта и срочно возвращена дежурной службе.",
+                parse_mode="HTML",
+            )
+
+
+@router.message(F.voice | F.audio)
+async def handle_voice_message(message: Message, bot: Bot) -> None:
+    media = message.voice or message.audio
+    if not media:
+        return
+    uid = message.from_user.id if message.from_user else None
+    uname = message.from_user.first_name if message.from_user else None
+    uhandle = message.from_user.username if message.from_user else None
+    wait_msg = await message.answer("🎤 Расшифровываю голосовое обращение...")
+    try:
+        tg_file = await bot.get_file(media.file_id)
+        buf = io.BytesIO()
+        await bot.download_file(tg_file.file_path, destination=buf)  # type: ignore[arg-type]
+        fname = Path(tg_file.file_path or "voice.ogg").name
+        async with httpx.AsyncClient(timeout=90.0, trust_env=False) as client:
+            resp = await client.post(
+                f"{API_INTERNAL_URL}/api/appeals/voice",
+                files={"audio_file": (fname, buf.getvalue(), "audio/ogg")},
+                data={
+                    "channel": "telegram_voice",
+                    **({"reporter_tg_id": str(uid)} if uid else {}),
+                    **({"reporter_username": uhandle} if uhandle else {}),
+                    **({"reporter_name": uname} if uname else {}),
+                },
+            )
+            if resp.status_code != 200:
+                detail = resp.json().get("detail", f"HTTP {resp.status_code}")
+                await wait_msg.edit_text(f"⚠️ {html.escape(str(detail))}", parse_mode="HTML")
+                return
+            data = resp.json()
+        transcript = data.get("transcript", "")
+        reply = (
+            f"🎤 <b>Распознано из голоса:</b> «{html.escape(transcript)}»\n\n"
+            + _format_forced_intake_reply(data)
+        )
+        await wait_msg.edit_text(reply, parse_mode="HTML", reply_markup=_main_keyboard())
+    except Exception as exc:
+        await wait_msg.edit_text(f"⚠️ Не удалось обработать голосовое: {exc}")
+
+
+@router.message(F.photo)
+async def handle_photo_message(message: Message, bot: Bot) -> None:
+    if not message.photo:
+        return
+    best = message.photo[-1]
+    caption = (message.caption or "").strip()
+    uid = message.from_user.id if message.from_user else None
+    uname = message.from_user.first_name if message.from_user else None
+    uhandle = message.from_user.username if message.from_user else None
+    wait_msg = await message.answer("📸 Принимаю фото поломки...")
+    try:
+        tg_file = await bot.get_file(best.file_id)
+        buf = io.BytesIO()
+        await bot.download_file(tg_file.file_path, destination=buf)  # type: ignore[arg-type]
+        async with httpx.AsyncClient(timeout=40.0, trust_env=False) as client:
+            resp = await client.post(
+                f"{API_INTERNAL_URL}/api/appeals/photo",
+                files={"photo_file": ("photo.jpg", buf.getvalue(), "image/jpeg")},
+                data={
+                    "caption": caption,
+                    "channel": "telegram_photo",
+                    **({"reporter_tg_id": str(uid)} if uid else {}),
+                    **({"reporter_username": uhandle} if uhandle else {}),
+                    **({"reporter_name": uname} if uname else {}),
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        vision_bit = (
+            f"👁️ <i>Описание по фото:</i> {html.escape(data['vision_description'])}\n\n"
+            if data.get("vision_description")
+            else ""
+        )
+        reply = (
+            f"📸 <b>Фото поломки прикреплено и отправлено службе</b>\n"
+            f"{vision_bit}"
+            + _format_forced_intake_reply(data)
+        )
+        await wait_msg.edit_text(reply, parse_mode="HTML", reply_markup=_main_keyboard())
+    except Exception as exc:
+        await wait_msg.edit_text(f"⚠️ Не удалось принять фото: {exc}")
+
+
 @router.message(F.text)
 async def handle_free_text(message: Message) -> None:
     text = (message.text or "").strip()
@@ -318,13 +470,80 @@ async def handle_free_text(message: Message) -> None:
         return
     uid = message.from_user.id if message.from_user else 0
     uname = message.from_user.first_name if message.from_user else None
+    uhandle = message.from_user.username if message.from_user else None
 
     wait_msg = await message.answer("🤖 ...")
     try:
-        data = await _call_support_ai(uid, text, uname)
+        data = await _call_support_ai(uid, text, uname, uhandle)
         await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
     except Exception as exc:
         await wait_msg.edit_text(f"⚠️ Не удалось связаться с ИИ-поддержкой: {exc}")
+
+
+async def _poll_student_notifications(bot: Bot) -> None:
+    """Фоновая рассылка проактивных Push-уведомлений студентам при смене статуса на «Решается» / «Решена»."""
+    last_id = 0
+    initialized = False
+    async with httpx.AsyncClient(timeout=8.0, trust_env=False) as client:
+        while True:
+            try:
+                resp = await client.get(f"{API_INTERNAL_URL}/api/student-bot/events", params={"after": last_id})
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    latest_id = int(payload.get("latest_id", 0))
+                    if not initialized:
+                        last_id = latest_id
+                        initialized = True
+                    else:
+                        for ev in payload.get("events", []):
+                            last_id = max(last_id, int(ev.get("event_id", last_id)))
+                            tg_ids = ev.get("tg_ids") or []
+                            inc_id = str(ev.get("incident_id", ""))
+                            title = str(ev.get("title", ""))
+                            dept = str(ev.get("department", ""))
+                            notice = str(ev.get("notice", ""))
+                            ev_type = str(ev.get("event_type", ""))
+
+                            if ev_type == "student_notify":
+                                text_html = (
+                                    f"🛠️ <b>Обновление по вашей заявке [{html.escape(inc_id)}]</b>\n\n"
+                                    f"{html.escape(notice)}"
+                                )
+                                kb = None
+                            elif ev_type == "student_verify":
+                                text_html = (
+                                    f"✅ <b>Проблема [{html.escape(inc_id)}] отмечена как решённая</b>\n"
+                                    f"📌 {html.escape(title)}\n"
+                                    f"🏢 Служба: {html.escape(dept)}\n\n"
+                                    f"Подскажите, всё действительно заработало?"
+                                )
+                                kb = InlineKeyboardMarkup(
+                                    inline_keyboard=[
+                                        [
+                                            InlineKeyboardButton(
+                                                text="👍 Да, починили",
+                                                callback_data=f"verify:ok:{inc_id}",
+                                            ),
+                                            InlineKeyboardButton(
+                                                text="👎 Всё ещё не работает",
+                                                callback_data=f"verify:reopen:{inc_id}",
+                                            ),
+                                        ]
+                                    ]
+                                )
+                            else:
+                                continue
+
+                            for chat_id in tg_ids:
+                                try:
+                                    await bot.send_message(chat_id, text_html, parse_mode="HTML", reply_markup=kb)
+                                except Exception as send_exc:
+                                    logger.warning("Failed to push student notification to %s: %s", chat_id, send_exc)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Student notification poll hiccup: %s", exc)
+            await asyncio.sleep(2.0)
 
 
 async def main() -> None:
@@ -339,6 +558,7 @@ async def main() -> None:
 
     while True:
         bot = Bot(token=token)
+        poller: asyncio.Task[None] | None = None
         try:
             if PUBLIC_APP_URL.startswith("https://"):
                 await bot.set_chat_menu_button(
@@ -348,12 +568,15 @@ async def main() -> None:
                     )
                 )
                 logger.info("Set Telegram WebApp Menu Button -> %s", _miniapp_url("/miniapp"))
+            poller = asyncio.create_task(_poll_student_notifications(bot))
             await dp.start_polling(bot)
             break
         except Exception as exc:
             logger.warning("Telegram connection error (%s). Retrying in 5s...", exc)
             await asyncio.sleep(5)
         finally:
+            if poller:
+                poller.cancel()
             await bot.session.close()
 
 

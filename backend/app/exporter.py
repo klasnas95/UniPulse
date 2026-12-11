@@ -14,7 +14,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from .models import AnalysisResult
+from .models import AnalysisResult, IncidentCard, OfficialMemoResponse
 
 FONT_REGULAR = "UniPulseSans"
 FONT_BOLD = "UniPulseSansBold"
@@ -257,6 +257,134 @@ def export_executive_pdf(result: AnalysisResult) -> bytes:
         )
         story.append(card_tbl)
         story.append(Spacer(1, 3.5 * mm))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+def export_official_memo_pdf(memo: OfficialMemoResponse, card: IncidentCard) -> bytes:
+    """Генерирует официальную кириллическую PDF-форму «Служебная записка проректору ЧГУ»."""
+    _ensure_cyrillic_fonts()
+    reg_font = FONT_REGULAR if _FONTS_REGISTERED else "Helvetica"
+    bold_font = FONT_BOLD if _FONTS_REGISTERED else "Helvetica-Bold"
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=22 * mm,
+        rightMargin=18 * mm,
+        topMargin=18 * mm,
+        bottomMargin=18 * mm,
+        title=f"Служебная записка {memo.memo_number}",
+    )
+
+    styles = getSampleStyleSheet()
+    st_addr = ParagraphStyle(
+        "MemoAddr",
+        parent=styles["Normal"],
+        fontName=reg_font,
+        fontSize=10,
+        leading=13.5,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    st_title = ParagraphStyle(
+        "MemoTitle",
+        parent=styles["Heading1"],
+        fontName=bold_font,
+        fontSize=14,
+        leading=18,
+        alignment=1,
+        textColor=colors.HexColor("#071A20"),
+        spaceBefore=12,
+        spaceAfter=4,
+    )
+    st_meta = ParagraphStyle(
+        "MemoMeta",
+        parent=styles["Normal"],
+        fontName=reg_font,
+        fontSize=9.5,
+        leading=13,
+        alignment=1,
+        textColor=colors.HexColor("#475569"),
+        spaceAfter=12,
+    )
+    st_body = ParagraphStyle(
+        "MemoBody",
+        parent=styles["Normal"],
+        fontName=reg_font,
+        fontSize=10.5,
+        leading=15,
+        textColor=colors.HexColor("#0F172A"),
+        spaceAfter=7,
+    )
+    st_small = ParagraphStyle(
+        "MemoSmall",
+        parent=styles["Normal"],
+        fontName=reg_font,
+        fontSize=8.5,
+        leading=12,
+        textColor=colors.HexColor("#475569"),
+    )
+
+    story = []
+
+    # Шапка адресата справа (классический российский стандарт служебной записки)
+    addr_html = (
+        f"<b>{_esc(memo.addressee)}</b><br/>"
+        f"ФГБОУ ВО «Чеченский государственный университет<br/>им. А.А. Кадырова»<br/><br/>"
+        f"От: {_esc(memo.from_unit)}"
+    )
+    header_tbl = Table([[Paragraph("", st_addr), Paragraph(addr_html, st_addr)]], colWidths=[72 * mm, 98 * mm])
+    header_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story.append(header_tbl)
+    story.append(Spacer(1, 6 * mm))
+
+    story.append(Paragraph("СЛУЖЕБНАЯ ЗАПИСКА", st_title))
+    story.append(Paragraph(f"№ {_esc(memo.memo_number)} от {_esc(memo.date)} · Тема: {_esc(memo.subject)}", st_meta))
+
+    for para in memo.body.split("\n\n"):
+        clean = para.strip()
+        if not clean:
+            continue
+        story.append(Paragraph(_esc(clean).replace("\n", "<br/>"), st_body))
+
+    # Таблица фактологической сводки
+    loc = ", ".join(x for x in (card.building, f"ауд. {card.room}" if card.room else None) if x) or "Весь университет"
+    ids_text = ", ".join(memo.cited_ids[:25]) + (f" и ещё {len(memo.cited_ids) - 25}" if len(memo.cited_ids) > 25 else "")
+    fact_rows = [
+        [Paragraph("<b>Инцидент / Приоритет</b>", st_small), Paragraph(f"{_esc(card.incident_id)} · {_esc(card.severity)} ({card.appeals_count} обращ.)", st_small)],
+        [Paragraph("<b>Ответственная служба</b>", st_small), Paragraph(f"{_esc(memo.department)} (SLA: {memo.sla_hours} ч)", st_small)],
+        [Paragraph("<b>Локация и период</b>", st_small), Paragraph(f"{_esc(loc)} · {_esc(card.date_first)} — {_esc(card.date_last)}", st_small)],
+        [Paragraph("<b>Подтверждённые ID</b>", st_small), Paragraph(_esc(ids_text), st_small)],
+    ]
+    fact_tbl = Table(fact_rows, colWidths=[48 * mm, 122 * mm])
+    fact_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F1F5F9")),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    story.append(Spacer(1, 3 * mm))
+    story.append(fact_tbl)
+    story.append(Spacer(1, 8 * mm))
+
+    sig_tbl = Table(
+        [
+            [
+                Paragraph("Сформировано системой мониторинга <b>UniPulse · ЧГУ</b><br/><i>Персональные данные обезличены (152-ФЗ).</i>", st_small),
+                Paragraph("Руководитель дежурной смены / службы<br/><br/>___________________ / ___________________", st_small),
+            ]
+        ],
+        colWidths=[88 * mm, 82 * mm],
+    )
+    story.append(sig_tbl)
 
     doc.build(story)
     return buf.getvalue()

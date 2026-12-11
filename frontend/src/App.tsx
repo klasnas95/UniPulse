@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Bell,
   Bot,
   Download,
   FileText,
@@ -19,13 +20,14 @@ import { AnalystChatTab } from './components/AnalystChatTab';
 import { CampusHeatmap } from './components/CampusHeatmap';
 import { EvalLabTab } from './components/EvalLabTab';
 import { IncidentInspector } from './components/IncidentInspector';
+import { NotificationsTab } from './components/NotificationsTab';
 import { PulseMonitor } from './components/PulseMonitor';
 import { ReportIncidentModal } from './components/ReportIncidentModal';
 import { SettingsTab } from './components/SettingsTab';
 import { UploadAndLiveTab } from './components/UploadAndLiveTab';
 import type { AnalysisResult, IncidentCard } from './types';
 
-type TabId = 'pulse' | 'admin' | 'analyst' | 'upload' | 'eval' | 'settings';
+type TabId = 'pulse' | 'admin' | 'analyst' | 'upload' | 'eval' | 'settings' | 'notifications';
 type SortMode = 'newest' | 'count' | 'priority';
 
 const SEV_DOT: Record<IncidentCard['severity'], string> = {
@@ -53,7 +55,8 @@ function getInitialTab(): TabId {
     param === 'analyst' ||
     param === 'upload' ||
     param === 'eval' ||
-    param === 'settings'
+    param === 'settings' ||
+    param === 'notifications'
   ) {
     return param;
   }
@@ -283,6 +286,11 @@ export function App() {
     }
   };
 
+  const activeNotificationsCount = useMemo(() => {
+    if (!data) return 0;
+    return data.incidents.filter((c) => c.status === 'in_progress' || c.status === 'resolved').length;
+  }, [data]);
+
   return (
     <div className="min-h-screen overflow-x-clip bg-paper-50 pb-24 text-ink-900 lg:pb-12">
       {/* Строгая минималистичная шапка */}
@@ -306,19 +314,37 @@ export function App() {
             </svg>
             <div className="truncate leading-none">
               <span className="font-display text-base font-bold text-ink-950">UniPulse</span>
-              <span className="ml-2 hidden font-mono text-[11px] text-ink-400 sm:inline">
+              <span className="ml-2 hidden font-mono text-[11px] text-ink-400 xl:inline">
                 ЧГУ им. А.А. Кадырова
               </span>
             </div>
           </button>
 
-          {/* Основные пользовательские вкладки */}
-          <nav className="hidden h-full items-stretch gap-1 lg:flex">
+          {/* Основные пользовательские вкладки + Уведомления справа от Настроек */}
+          <nav className="hidden h-full items-stretch gap-0.5 lg:flex">
             <TopTab active={tab === 'pulse'} onClick={() => setTab('pulse')} label="Пульс" />
             <TopTab active={tab === 'analyst'} onClick={() => setTab('analyst')} label="ИИ-Аналитик" />
             <TopTab active={tab === 'upload'} onClick={() => setTab('upload')} label="Загрузка CSV" />
             <TopTab active={tab === 'eval'} onClick={() => setTab('eval')} label="Качество ИИ" />
             <TopTab active={tab === 'settings'} onClick={() => setTab('settings')} label="Настройки" />
+            <button
+              type="button"
+              onClick={() => setTab('notifications')}
+              className={`relative flex items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+                tab === 'notifications' ? 'text-ink-950' : 'text-ink-400 hover:text-ink-900'
+              }`}
+            >
+              <Bell className="h-3.5 w-3.5" />
+              <span>Уведомления</span>
+              {activeNotificationsCount > 0 && (
+                <span className="rounded-full bg-signal-500 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
+                  {activeNotificationsCount}
+                </span>
+              )}
+              {tab === 'notifications' && (
+                <span className="absolute bottom-0 left-2.5 right-2.5 h-[2px] bg-ink-950" />
+              )}
+            </button>
           </nav>
 
           {/* Действия справа + отдельная кнопка Админ-панели */}
@@ -338,7 +364,7 @@ export function App() {
                 disabled={linkingCausal}
                 onClick={handleDeepCausalLink}
                 title="Найти причинно-следственные связи между обращениями через ИИ"
-                className="hidden min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50 xl:inline-flex"
+                className="hidden min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50 2xl:inline-flex"
               >
                 {linkingCausal ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-signal-500" />
@@ -348,12 +374,29 @@ export function App() {
                 Связи ИИ
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setTab('notifications')}
+              title="Уведомления и чат пользователей"
+              className={`relative inline-flex min-h-[34px] items-center justify-center rounded-lg border px-2 py-1.5 text-xs font-medium transition lg:hidden ${
+                tab === 'notifications'
+                  ? 'border-ink-950 bg-ink-950 text-white'
+                  : 'border-paper-200 bg-white text-ink-900 hover:border-ink-900'
+              }`}
+            >
+              <Bell className="h-3.5 w-3.5" />
+              {activeNotificationsCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-signal-500 px-1 font-mono text-[9px] font-bold text-white">
+                  {activeNotificationsCount}
+                </span>
+              )}
+            </button>
             <a
               href="/api/export/pdf"
               className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-paper-200 bg-white px-2 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 sm:gap-1.5 sm:px-2.5"
             >
               <FileText className="h-3.5 w-3.5 text-ink-500" />
-              PDF
+              <span className="hidden xs:inline sm:inline">PDF</span>
             </a>
             <a
               href="/api/export/csv"
@@ -762,6 +805,30 @@ export function App() {
         {!loading && tab === 'eval' && <EvalLabTab />}
 
         {!loading && tab === 'settings' && <SettingsTab onSaved={(msg) => showToast(msg)} />}
+
+        {!loading && data && tab === 'notifications' && (
+          <NotificationsTab
+            incidents={data.incidents}
+            onJumpToIncident={jumpToIncident}
+            onIncidentVerified={(updated, ok) => {
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      incidents: prev.incidents.map((c) =>
+                        c.incident_id === updated.incident_id ? updated : c,
+                      ),
+                    }
+                  : prev,
+              );
+              showToast(
+                ok
+                  ? `Спасибо! Подтверждено решение ${updated.incident_id}`
+                  : `Проблема ${updated.incident_id} переоткрыта и возвращена службе`,
+              );
+            }}
+          />
+        )}
 
         {/* Отдельный служебный подвал с отдельным входом в Админ-панель */}
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-paper-200 pt-4 text-xs text-ink-400">

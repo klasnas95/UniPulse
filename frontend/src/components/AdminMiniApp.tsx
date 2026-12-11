@@ -2,16 +2,25 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  FileText,
   Loader2,
   Lock,
   LogOut,
   MessageSquare,
   RefreshCw,
   Search,
+  UserCheck,
   Wrench,
 } from 'lucide-react';
 import { api } from '../api';
-import type { AdminAccount, AdminId, AnalysisResult, IncidentCard, IncidentStatus } from '../types';
+import type {
+  AdminAccount,
+  AdminId,
+  AnalysisResult,
+  IncidentCard,
+  IncidentStatus,
+  ReporterEntry,
+} from '../types';
 import { AdminChatPanel } from './AdminChatPanel';
 
 const STORAGE_KEY = 'unipulse_admin_miniapp_acc_v1';
@@ -67,6 +76,7 @@ export const AdminMiniApp: React.FC = () => {
 
   const [chatCount, setChatCount] = useState(0);
   const [seenChatCount, setSeenChatCount] = useState(0);
+  const [reportersMap, setReportersMap] = useState<Record<string, ReporterEntry[]>>({});
   const versionRef = useRef<string | null>(null);
 
   const adminId: AdminId | null = account?.admin_id ?? null;
@@ -78,8 +88,9 @@ export const AdminMiniApp: React.FC = () => {
 
   const loadAnalysis = async (silent = false) => {
     try {
-      const res = await api.getAnalysis();
+      const [res, repRes] = await Promise.all([api.getAnalysis(), api.getAdminReporters()]);
       setData(res);
+      setReportersMap(repRes.reporters || {});
     } catch {
       if (!silent) showToast('Нет связи с сервером UniPulse');
     } finally {
@@ -577,6 +588,42 @@ export const AdminMiniApp: React.FC = () => {
                             </option>
                           ))}
                         </select>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <a
+                          href={`/api/incidents/${encodeURIComponent(card.incident_id)}/memo/pdf`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-paper-200 bg-paper-50 px-2.5 py-1 text-[11px] font-medium text-ink-800"
+                        >
+                          <FileText className="h-3 w-3 text-signal-600" />
+                          Записка PDF
+                        </a>
+                        {(reportersMap[card.incident_id]?.length ?? 0) > 0 && (
+                          <span className="inline-flex max-w-full items-center gap-1 truncate font-mono text-[10px] text-ink-500">
+                            <UserCheck className="h-3 w-3 shrink-0 text-signal-600" />
+                            {reportersMap[card.incident_id]
+                              .slice(0, 2)
+                              .map((r) => (r.username ? `@${r.username}` : r.tg_id ? `ID ${r.tg_id}` : r.name))
+                              .filter(Boolean)
+                              .join(', ')}
+                          </span>
+                        )}
+                      </div>
+
+                      {card.photo_urls && card.photo_urls.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {card.photo_urls.map((url) => (
+                            <a
+                              key={url}
+                              href={url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block h-14 w-20 overflow-hidden rounded-md border border-paper-200"
+                            >
+                              <img src={url} alt="Фото" className="h-full w-full object-cover" loading="lazy" />
+                            </a>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </article>

@@ -21,6 +21,7 @@ import httpx
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -56,6 +57,8 @@ STATUS_RU = {
 
 CHANNEL_RU = {
     "telegram": "Telegram",
+    "telegram_voice": "Telegram · голос 🎤",
+    "telegram_photo": "Telegram · фото 📸",
     "miniapp": "Mini App",
     "web": "Сайт",
     "csv": "CSV",
@@ -171,6 +174,9 @@ def _incident_keyboard(incident_id: str, status: str) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="✏️ Свой ориентир / ответ", callback_data=f"adm:custom:{incident_id}")
     )
     rows.append(second_row)
+    rows.append(
+        [InlineKeyboardButton(text="📄 Служебная записка (PDF)", callback_data=f"adm:memo:{incident_id}")]
+    )
 
     if PUBLIC_APP_URL.startswith("https://"):
         rows.append(
@@ -515,6 +521,29 @@ async def cb_resolved(callback: CallbackQuery) -> None:
         )
 
 
+@router.callback_query(F.data.startswith("adm:memo:"))
+async def cb_memo_pdf(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) < 3:
+        await callback.answer("Некорректная кнопка")
+        return
+    inc_id = parts[2]
+    await callback.answer("Формирую служебную записку PDF...")
+    if not callback.message:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=35.0, trust_env=False) as client:
+            resp = await client.get(f"{API_INTERNAL_URL}/api/incidents/{inc_id}/memo/pdf")
+            resp.raise_for_status()
+        doc_file = BufferedInputFile(resp.content, filename=f"Служебная_записка_{inc_id}.pdf")
+        await callback.message.answer_document(
+            doc_file,
+            caption=f"📄 Служебная записка проректору по инциденту [{inc_id}]",
+        )
+    except Exception as exc:
+        await callback.message.answer(f"⚠️ Не удалось сформировать PDF: {exc}")
+
+
 @router.callback_query(F.data.startswith("adm:custom:"))
 async def cb_custom_prompt(callback: CallbackQuery) -> None:
     parts = (callback.data or "").split(":")
@@ -650,20 +679,60 @@ async def _poll_live_complaints(bot: Bot) -> None:
 
                             inc = ev.get("incident")
                             ch = CHANNEL_RU.get(str(ev.get("channel", "")), str(ev.get("channel", "")))
-                            badge = "👍 Подтверждение (+1)" if ev_type == "me_too" else "🚨 Новая жалоба"
+                            if ev_type == "me_too":
+                                badge = "👍 Подтверждение (+1)"
+                            elif ev_type == "student_reopen":
+                                badge = "🔄 ПЕРЕОТКРЫТО СТУДЕНТОМ"
+                            elif ev_type == "student_verified":
+                                badge = "👍 Подтверждение решения"
+                            else:
+                                badge = "🚨 Новая жалоба"
+
+                            rep = ev.get("reporter") or {}
+                            rep_bits = []
+                            if rep.get("username"):
+                                rep_bits.append(f"@{rep['username']}")
+                            if rep.get("name"):
+                                rep_bits.append(str(rep["name"]))
+                            if rep.get("tg_id"):
+                                rep_bits.append(f"ID: {rep['tg_id']}")
+                            rep_line = f"👤 <b>Автор:</b> {html.escape(' · '.join(rep_bits))}" if rep_bits else ""
+
                             text_lines = [
                                 f"{badge} <b>[{html.escape(str(ev.get('appeal_id', '')))}]</b> · {html.escape(ch)}",
                                 f"💬 «{html.escape(str(ev.get('text_masked', ''))[:320])}»",
                             ]
+                            if rep_line:
+                                text_lines.append(rep_line)
                             kb = _main_menu_keyboard()
                             if inc:
                                 text_lines.append("")
                                 text_lines.append(_format_incident_card(inc))
                                 kb = _incident_keyboard(inc["incident_id"], str(inc.get("status", "new")))
                             msg_html = "\n".join(text_lines)
+
+                            photo_bytes: bytes | None = None
+                            photo_url = str(ev.get("photo_url") or "").strip()
+                            if photo_url:
+                                candidate = PROJECT_ROOT / "data" / "uploads" / Path(photo_url).name
+                                if candidate.exists() and candidate.is_file():
+                                    try:
+                                        photo_bytes = candidate.read_bytes()
+                                    except Exception:
+                                        photo_bytes = None
+
                             for chat_id in list(CHAT_BINDINGS.keys()):
                                 try:
-                                    await bot.send_message(chat_id, msg_html, parse_mode="HTML", reply_markup=kb)
+                                    if photo_bytes and len(msg_html) <= 1020:
+                                        await bot.send_photo(
+                                            chat_id,
+                                            BufferedInputFile(photo_bytes, filename="incident.jpg"),
+                                            caption=msg_html,
+                                            parse_mode="HTML",
+                                            reply_markup=kb,
+                                        )
+                                    else:
+                                        await bot.send_message(chat_id, msg_html, parse_mode="HTML", reply_markup=kb)
                                 except Exception as send_exc:
                                     logger.warning("Failed to notify admin chat %s: %s", chat_id, send_exc)
             except asyncio.CancelledError:
