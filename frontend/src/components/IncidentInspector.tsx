@@ -50,6 +50,32 @@ const SCOPE_LABELS: Record<IncidentCard['scope'], string> = {
   local: 'Локальный инцидент',
 };
 
+function parseActionSteps(raw: string): { intro: string | null; steps: string[] } {
+  const clean = (raw || '').trim();
+  if (!clean) return { intro: null, steps: [] };
+  // Разбиваем «1) ... 2) ...» или «1. ... 2. ...» (и переносы строк с пунктами) на отдельные шаги
+  const normalized = clean
+    .replace(/\r\n/g, '\n')
+    .replace(/(^|\s)(\d{1,2})\)\s+/g, '\n$2) ')
+    .replace(/(^|[.!?]\s+)(\d{1,2})\.\s+(?=[А-ЯЁA-Z])/g, '$1\n$2. ');
+  const lines = normalized
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const itemRe = /^(?:\d{1,2}[).]|[-•–])\s+/;
+  const firstIdx = lines.findIndex((l) => itemRe.test(l));
+  const numbered = lines.filter((l) => itemRe.test(l));
+  if (numbered.length >= 2) {
+    const intro = firstIdx > 0 ? lines.slice(0, firstIdx).join(' ') : null;
+    const steps = lines
+      .slice(Math.max(0, firstIdx))
+      .map((l) => l.replace(itemRe, '').trim())
+      .filter(Boolean);
+    return { intro, steps };
+  }
+  return { intro: null, steps: lines.length >= 2 ? lines : [clean] };
+}
+
 function highlightTerms(text: string, terms: string[]): React.ReactNode {
   if (!terms.length) return text;
   const escaped = terms
@@ -264,7 +290,33 @@ export const IncidentInspector: React.FC<Props> = ({
         <div className="min-w-0 p-5">
           <div className="text-xs font-medium text-ink-400">Следующий шаг</div>
           <div className="mt-1 break-words text-sm font-semibold text-ink-950">{card.next_step}</div>
-          <p className="mt-1.5 break-words text-xs leading-relaxed text-ink-500">{card.recommended_action}</p>
+          {(() => {
+            const { intro, steps } = parseActionSteps(card.recommended_action);
+            if (steps.length >= 2) {
+              return (
+                <div className="mt-2.5 space-y-2">
+                  {intro && (
+                    <p className="break-words text-xs leading-relaxed text-ink-600">{intro}</p>
+                  )}
+                  <ol className="space-y-2">
+                    {steps.map((step, idx) => (
+                      <li key={idx} className="flex items-start gap-2.5 text-xs leading-relaxed text-ink-600">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-paper-100 font-mono text-[10px] font-semibold text-ink-700 ring-1 ring-paper-200">
+                          {idx + 1}
+                        </span>
+                        <span className="min-w-0 break-words">{step}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              );
+            }
+            return (
+              <p className="mt-1.5 whitespace-pre-line break-words text-xs leading-relaxed text-ink-500">
+                {card.recommended_action}
+              </p>
+            );
+          })()}
           {(deptObj?.related_units || deptSourceUrls.length > 0) && (
             <div className="mt-3 space-y-1 border-t border-paper-200 pt-2.5 text-[11px] text-ink-500">
               {deptObj?.related_units && (

@@ -873,7 +873,58 @@ export const TelegramMiniApp: React.FC = () => {
                         </div>
                       )}
                       <div className="text-[11px] text-ink-500">
-                        <strong>Рекомендация:</strong> {inc.recommended_action}
+                        <strong className="text-ink-700">Рекомендация:</strong>
+                        {(() => {
+                          const normalized = (inc.recommended_action || '')
+                            .trim()
+                            .replace(/\r\n/g, '\n')
+                            .replace(/(^|\s)(\d{1,2})\)\s+/g, '\n$2) ')
+                            .replace(/(^|[.!?]\s+)(\d{1,2})\.\s+(?=[А-ЯЁA-Z])/g, '$1\n$2. ');
+                          const lines = normalized
+                            .split('\n')
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          const itemRe = /^(?:\d{1,2}[).]|[-•–])\s+/;
+                          const firstIdx = lines.findIndex((l) => itemRe.test(l));
+                          const numberedCount = lines.filter((l) => itemRe.test(l)).length;
+                          if (numberedCount >= 2) {
+                            const intro = firstIdx > 0 ? lines.slice(0, firstIdx).join(' ') : null;
+                            const steps = lines
+                              .slice(Math.max(0, firstIdx))
+                              .map((s) => s.replace(itemRe, '').trim())
+                              .filter(Boolean);
+                            return (
+                              <div className="mt-1.5 space-y-1.5">
+                                {intro && <p className="leading-relaxed">{intro}</p>}
+                                <ol className="space-y-1.5">
+                                  {steps.map((step, i) => (
+                                    <li key={i} className="flex items-start gap-1.5 leading-relaxed">
+                                      <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-paper-100 font-mono text-[9px] font-semibold text-ink-700 ring-1 ring-paper-200">
+                                        {i + 1}
+                                      </span>
+                                      <span className="min-w-0 break-words">{step}</span>
+                                    </li>
+                                  ))}
+                                </ol>
+                              </div>
+                            );
+                          }
+                          if (lines.length >= 2) {
+                            return (
+                              <ol className="mt-1.5 space-y-1.5">
+                                {lines.map((step, i) => (
+                                  <li key={i} className="flex items-start gap-1.5 leading-relaxed">
+                                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-paper-100 font-mono text-[9px] font-semibold text-ink-700 ring-1 ring-paper-200">
+                                      {i + 1}
+                                    </span>
+                                    <span className="min-w-0 break-words">{step}</span>
+                                  </li>
+                                ))}
+                              </ol>
+                            );
+                          }
+                          return <span> {inc.recommended_action}</span>;
+                        })()}
                       </div>
                       {(inc.status === 'in_progress' || inc.status === 'resolved') && (
                         <div className="rounded-lg border border-paper-200 bg-paper-50 px-2.5 py-2 text-[11px] leading-relaxed text-ink-800">

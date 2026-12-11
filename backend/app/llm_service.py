@@ -963,11 +963,21 @@ class LLMService:
                 sev = parsed.severity.lower().strip()
                 if sev not in {"critical", "high", "medium", "low"}:
                     sev = base_card.severity
+                formatted_action = re.sub(
+                    r"(?:^|\s)(\d{1,2})\)\s+",
+                    lambda m: f"\n{m.group(1)}) ",
+                    parsed.recommended_action.strip(),
+                )
+                formatted_action = re.sub(
+                    r"(^|[.!?]\s+)(\d{1,2})\.\s+(?=[А-ЯЁA-Z])",
+                    lambda m: f"{m.group(1)}\n{m.group(2)}. ",
+                    formatted_action,
+                ).strip()
                 return base_card.model_copy(
                     update={
                         "title": parsed.title.strip(),
                         "summary": parsed.summary.strip(),
-                        "recommended_action": parsed.recommended_action.strip(),
+                        "recommended_action": formatted_action,
                         "next_step": parsed.next_step.strip(),
                         "severity": sev,
                         "cited_ids": parsed.cited_ids or base_card.cited_ids,
@@ -1953,7 +1963,7 @@ class LLMService:
             "1) чётко скажи, где именно и что случилось (например: «В кабинете 3-21 корпуса на б-р Дудаева, 17 нет доступа в интернет»); "
             "2) обобщи своими словами, о чём именно говорилось в сообщениях (например: «В обращениях студенты и преподаватели указывают, что невозможно выйти в сеть, пропадает Wi-Fi и не открывается UComplex»); "
             "3) добавь короткий вывод о вероятной первопричине (как гипотезу). НЕ копируй номера [UP-...] внутрь текста summary!\n"
-            "- recommended_action: конкретный план действий для службы\n"
+            "- recommended_action: конкретный пошаговый план для службы — 3–4 коротких пункта, КАЖДЫЙ с новой строки (формат: 1) ...\\n2) ...\\n3) ...)\n"
             "- next_step: короткий первый шаг (до 120 символов)\n"
             "- severity: critical|high|medium|low\n"
             "- cited_ids: 3–5 реальных ID из списка ниже\n"

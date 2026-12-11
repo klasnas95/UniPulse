@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from pathlib import Path
 
 from reportlab.lib import colors
@@ -109,6 +110,19 @@ def _esc(text: str) -> str:
         .replace("<", "&lt;")
         .replace(">", "&gt;")
     )
+
+
+def _format_action_html(text: str) -> str:
+    """Разбивает нумерованные шаги «1) ... 2) ...» / «1. ... 2. ...» на отдельные строки для PDF."""
+    clean = (text or "").strip().replace("\r\n", "\n")
+    clean = re.sub(r"(?:^|\s)(\d{1,2})\)\s+", lambda m: f"\n{m.group(1)}) ", clean)
+    clean = re.sub(
+        r"(^|[.!?]\s+)(\d{1,2})\.\s+(?=[А-ЯЁA-Z])",
+        lambda m: f"{m.group(1)}\n{m.group(2)}. ",
+        clean,
+    )
+    lines = [line.strip() for line in clean.split("\n") if line.strip()]
+    return "<br/>".join(_esc(line) for line in lines)
 
 
 def export_executive_pdf(result: AnalysisResult) -> bytes:
@@ -238,7 +252,12 @@ def export_executive_pdf(result: AnalysisResult) -> bytes:
                 if c.tribunal and c.tribunal.judge_ru
                 else []
             ),
-            [Paragraph(f"<b>Следующий шаг:</b> {_esc(c.recommended_action)}", st_body)],
+            [
+                Paragraph(
+                    f"<b>Следующий шаг:</b><br/>{_format_action_html(c.recommended_action)}",
+                    st_body,
+                )
+            ],
             [Paragraph(f"<b>Исходные ID:</b> {_esc(ids_preview)}", st_small)],
         ]
         card_tbl = Table(rows, colWidths=[178 * mm])
