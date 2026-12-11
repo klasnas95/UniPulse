@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   FileText,
   Loader2,
@@ -77,6 +79,7 @@ export const AdminMiniApp: React.FC = () => {
   const [chatCount, setChatCount] = useState(0);
   const [seenChatCount, setSeenChatCount] = useState(0);
   const [reportersMap, setReportersMap] = useState<Record<string, ReporterEntry[]>>({});
+  const [openReporters, setOpenReporters] = useState<Record<string, boolean>>({});
   const versionRef = useRef<string | null>(null);
 
   const adminId: AdminId | null = account?.admin_id ?? null;
@@ -590,7 +593,7 @@ export const AdminMiniApp: React.FC = () => {
                         </select>
                       )}
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         <a
                           href={`/api/incidents/${encodeURIComponent(card.incident_id)}/memo/pdf`}
                           className="inline-flex items-center gap-1 rounded-lg border border-paper-200 bg-paper-50 px-2.5 py-1 text-[11px] font-medium text-ink-800"
@@ -599,16 +602,61 @@ export const AdminMiniApp: React.FC = () => {
                           Записка PDF
                         </a>
                         {(reportersMap[card.incident_id]?.length ?? 0) > 0 && (
-                          <span className="inline-flex max-w-full items-center gap-1 truncate font-mono text-[10px] text-ink-500">
-                            <UserCheck className="h-3 w-3 shrink-0 text-signal-600" />
-                            {reportersMap[card.incident_id]
-                              .slice(0, 2)
-                              .map((r) => (r.username ? `@${r.username}` : r.tg_id ? `ID ${r.tg_id}` : r.name))
-                              .filter(Boolean)
-                              .join(', ')}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenReporters((prev) => ({
+                                ...prev,
+                                [card.incident_id]: !prev[card.incident_id],
+                              }))
+                            }
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                              openReporters[card.incident_id]
+                                ? 'border-ink-900 bg-ink-900 text-white'
+                                : 'border-paper-200 bg-paper-50 text-ink-800'
+                            }`}
+                          >
+                            <UserCheck
+                              className={`h-3 w-3 ${
+                                openReporters[card.incident_id] ? 'text-teal-300' : 'text-signal-600'
+                              }`}
+                            />
+                            Авторы ({reportersMap[card.incident_id].length})
+                            {openReporters[card.incident_id] ? (
+                              <ChevronUp className="h-3 w-3" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3" />
+                            )}
+                          </button>
                         )}
                       </div>
+
+                      {openReporters[card.incident_id] &&
+                        (reportersMap[card.incident_id]?.length ?? 0) > 0 && (
+                          <div className="divide-y divide-paper-100 rounded-lg border border-paper-200 bg-paper-50/70">
+                            {reportersMap[card.incident_id].map((r, i) => {
+                              const who = [
+                                r.username ? `@${r.username}` : null,
+                                r.name || null,
+                                r.tg_id ? `ID ${r.tg_id}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ');
+                              return (
+                                <div key={`${r.appeal_id}-${i}`} className="px-2.5 py-2 text-[11px]">
+                                  <div className="font-mono font-semibold text-ink-900">
+                                    {who || r.appeal_id}
+                                  </div>
+                                  <p className="mt-0.5 break-words text-ink-700">
+                                    {r.message
+                                      ? `«${r.message}»`
+                                      : 'Текст обращения не сохранён (до обновления журнала).'}
+                                  </p>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
 
                       {card.photo_urls && card.photo_urls.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-1">

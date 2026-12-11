@@ -133,6 +133,7 @@ class AppState:
         name: str | None,
         appeal_id: str,
         channel: str,
+        message_text: str = "",
     ) -> dict[str, Any] | None:
         if not incident_id or (tg_id is None and not username and not name):
             return None
@@ -142,6 +143,7 @@ class AppState:
             "name": (name or "").strip(),
             "appeal_id": appeal_id,
             "channel": channel,
+            "message": (message_text or "").strip()[:400],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         lst = self._incident_watchers.setdefault(incident_id, [])
@@ -153,7 +155,23 @@ class AppState:
 
     def get_admin_reporters(self) -> dict[str, list[dict[str, Any]]]:
         with self._lock:
-            return {k: list(v) for k, v in self._incident_watchers.items()}
+            appeals_by_id = (
+                {a.id: a.text_masked for a in self.result.appeals}
+                if self.result is not None
+                else {}
+            )
+            out: dict[str, list[dict[str, Any]]] = {}
+            for inc_id, entries in self._incident_watchers.items():
+                enriched: list[dict[str, Any]] = []
+                for e in entries:
+                    item = dict(e)
+                    if not item.get("message"):
+                        aid = str(item.get("appeal_id") or "")
+                        if aid in appeals_by_id:
+                            item["message"] = appeals_by_id[aid][:400]
+                    enriched.append(item)
+                out[inc_id] = enriched
+            return out
 
     def _push_student_event(
         self,
@@ -534,6 +552,7 @@ class AppState:
                     name=payload.reporter_name,
                     appeal_id=outcome["appeal"].id,
                     channel=payload.channel,
+                    message_text=outcome["appeal"].text_masked,
                 )
                 extra: dict[str, Any] = {}
                 if sp.photo_url:
@@ -732,6 +751,7 @@ class AppState:
                 card.photo_urls = card.photo_urls[:8]
             card.updated_at = datetime.now(timezone.utc).isoformat()
             card.is_live_updated = True
+            note_text = clean_caption or vision_desc or f"Прикреплено дополнительное фото к заявке {card.incident_id}"
             watcher = self._record_watcher(
                 incident_id=card.incident_id,
                 tg_id=reporter_tg_id,
@@ -739,12 +759,12 @@ class AppState:
                 name=reporter_name,
                 appeal_id=f"PHOTO-{len(card.photo_urls)}",
                 channel="telegram_photo",
+                message_text=note_text,
             )
             self.revision += 1
             extra: dict[str, Any] = {"photo_url": photo_url}
             if watcher:
                 extra["reporter"] = watcher
-            note_text = clean_caption or vision_desc or f"Прикреплено дополнительное фото к заявке {card.incident_id}"
             self._push_admin_event(
                 event_type="incident_photo",
                 appeal_id=card.incident_id,
@@ -1242,6 +1262,7 @@ class AppState:
                     name=req.user_name,
                     appeal_id=outcome["appeal"].id,
                     channel=req.channel,
+                    message_text=outcome["appeal"].text_masked,
                 )
                 extra: dict[str, Any] = {}
                 if idx == 0 and req.photo_url:

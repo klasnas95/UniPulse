@@ -4,6 +4,8 @@ import {
   ArrowUpRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Download,
@@ -110,6 +112,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reportersMap, setReportersMap] = useState<Record<string, ReporterEntry[]>>({});
+  const [openReporters, setOpenReporters] = useState<Record<string, boolean>>({});
   const [memoLoadingId, setMemoLoadingId] = useState<string | null>(null);
   const [activeMemo, setActiveMemo] = useState<OfficialMemoResponse | null>(null);
   const [memoCopied, setMemoCopied] = useState(false);
@@ -736,60 +739,122 @@ export const AdminCabinetTab: React.FC<Props> = ({
                           )}
                           Служебная записка
                         </button>
+
+                        {(reportersMap[card.incident_id]?.length ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenReporters((prev) => ({
+                                ...prev,
+                                [card.incident_id]: !prev[card.incident_id],
+                              }))
+                            }
+                            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                              openReporters[card.incident_id]
+                                ? 'border-ink-900 bg-ink-900 text-white'
+                                : 'border-paper-200 bg-paper-50 text-ink-900 hover:border-ink-900'
+                            }`}
+                          >
+                            <UserCheck
+                              className={`h-3.5 w-3.5 ${
+                                openReporters[card.incident_id] ? 'text-teal-300' : 'text-signal-600'
+                              }`}
+                            />
+                            Авторы ({reportersMap[card.incident_id].length})
+                            {openReporters[card.incident_id] ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
                       </div>
 
-                      {/* Прикреплённые фото и известные авторы (Telegram ID — только для админа) */}
-                      {((card.photo_urls && card.photo_urls.length > 0) ||
-                        (reportersMap[card.incident_id]?.length ?? 0) > 0) && (
-                        <div className="space-y-2 border-t border-paper-100 pt-2.5">
-                          {card.photo_urls && card.photo_urls.length > 0 && (
-                            <div className="flex flex-wrap gap-2">
-                              {card.photo_urls.map((url) => (
-                                <a
-                                  key={url}
-                                  href={url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="block h-16 w-24 overflow-hidden rounded-lg border border-paper-200 bg-paper-50 hover:border-ink-900"
-                                >
-                                  <img
-                                    src={url}
-                                    alt="Фото поломки"
-                                    className="h-full w-full object-cover"
-                                    loading="lazy"
-                                  />
-                                </a>
-                              ))}
-                            </div>
-                          )}
+                      {/* Прикреплённые фото */}
+                      {card.photo_urls && card.photo_urls.length > 0 && (
+                        <div className="border-t border-paper-100 pt-2.5">
+                          <div className="flex flex-wrap gap-2">
+                            {card.photo_urls.map((url) => (
+                              <a
+                                key={url}
+                                href={url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="block h-16 w-24 overflow-hidden rounded-lg border border-paper-200 bg-paper-50 hover:border-ink-900"
+                              >
+                                <img
+                                  src={url}
+                                  alt="Фото поломки"
+                                  className="h-full w-full object-cover"
+                                  loading="lazy"
+                                />
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
-                          {(reportersMap[card.incident_id]?.length ?? 0) > 0 && (
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-600">
-                              <span className="inline-flex items-center gap-1 font-medium text-ink-800">
+                      {/* Раскрывающийся по кнопке «Авторы» список: кто написал и какое сообщение */}
+                      {openReporters[card.incident_id] &&
+                        (reportersMap[card.incident_id]?.length ?? 0) > 0 && (
+                          <div className="space-y-2 rounded-lg border border-paper-200 bg-paper-50/70 p-3">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-ink-700">
+                              <span className="inline-flex items-center gap-1.5">
                                 <UserCheck className="h-3.5 w-3.5 text-signal-600" />
-                                Авторы (для Push):
+                                Кто сообщил об этой проблеме ({reportersMap[card.incident_id].length})
                               </span>
-                              {reportersMap[card.incident_id].slice(0, 6).map((r, i) => {
-                                const label = [
+                              <span className="font-mono text-[10px] font-normal text-ink-400">
+                                видно только в Админ-панели
+                              </span>
+                            </div>
+                            <div className="max-h-56 divide-y divide-paper-200/80 overflow-y-auto rounded-md border border-paper-200 bg-white">
+                              {reportersMap[card.incident_id].map((r, i) => {
+                                const who = [
                                   r.username ? `@${r.username}` : null,
                                   r.name || null,
                                   r.tg_id ? `ID ${r.tg_id}` : null,
                                 ]
                                   .filter(Boolean)
                                   .join(' · ');
+                                const chMap: Record<string, string> = {
+                                  telegram: 'Telegram',
+                                  telegram_voice: 'Голос',
+                                  telegram_photo: 'Фото',
+                                  miniapp: 'Mini App',
+                                  web: 'Сайт',
+                                };
+                                let clock = '';
+                                try {
+                                  clock = new Date(r.created_at).toLocaleTimeString('ru-RU', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  });
+                                } catch {
+                                  clock = '';
+                                }
                                 return (
-                                  <span
-                                    key={`${r.appeal_id}-${i}`}
-                                    className="rounded border border-paper-200 bg-paper-50 px-2 py-0.5 font-mono text-[10px] text-ink-800"
-                                  >
-                                    {label || r.appeal_id}
-                                  </span>
+                                  <div key={`${r.appeal_id}-${i}`} className="px-3 py-2 text-xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="font-mono text-[11px] font-semibold text-ink-900">
+                                        {who || r.appeal_id}
+                                      </span>
+                                      <span className="font-mono text-[10px] text-ink-400">
+                                        {r.appeal_id}
+                                        {r.channel ? ` · ${chMap[r.channel] || r.channel}` : ''}
+                                        {clock ? ` · ${clock}` : ''}
+                                      </span>
+                                    </div>
+                                    <p className="mt-1 break-words text-xs leading-relaxed text-ink-700">
+                                      {r.message
+                                        ? `«${r.message}»`
+                                        : 'Текст обращения не сохранён (отправлено до обновления журнала).'}
+                                    </p>
+                                  </div>
                                 );
                               })}
                             </div>
-                          )}
-                        </div>
-                      )}
+                          </div>
+                        )}
 
                       <div className="grid gap-2 border-t border-paper-100 pt-3 sm:grid-cols-2">
                         <select

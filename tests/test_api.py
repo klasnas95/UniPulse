@@ -353,9 +353,12 @@ def test_student_push_verify_reopen_reporters_memo_photo_and_community_chat() ->
         assert client.get(p_data["photo_url"]).status_code == 200
         created_photo_path = DATA_DIR / "uploads" / Path(p_data["photo_url"]).name
 
-        # Админ видит TG ID автора через /api/admin/reporters
+        # Админ видит TG ID автора и текст его сообщения через /api/admin/reporters
         reps = client.get("/api/admin/reporters").json()["reporters"]
-        assert any(r.get("tg_id") == 777001122 for r in reps.get(inc_id, []))
+        assert any(
+            r.get("tg_id") == 777001122 and "интернет" in str(r.get("message", "")).lower()
+            for r in reps.get(inc_id, [])
+        )
 
         # 2. Админ ставит «Решается (15:00)» -> студенту в очередь летит student_notify!
         client.patch(f"/api/incidents/{inc_id}", json={"status": "in_progress", "resolution_eta": "15:00"})

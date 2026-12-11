@@ -201,6 +201,7 @@ export interface ReporterEntry {
   name?: string;
   appeal_id: string;
   channel: string;
+  message?: string;
   created_at: string;
 }
 
