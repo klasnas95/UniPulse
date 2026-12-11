@@ -710,33 +710,63 @@ def build(out_path: Path = OUT_PPTX) -> Path:
     add_notes(s11, "Внедрение в ЧГУ мягкое и поэтапное: в первый месяц ничего не ломаем — работаем поверх CSV-выгрузок, затем включаем уже готовых Telegram-ботов, коннектор к UComplex и переносим локальные модели на сервер университета.")
 
     # =========================================================================
-    # СЛАЙД 12: ФИНАЛ (Dark Petrol + GitHub + Live Bots + Приглашение к демо)
+    # СЛАЙД 12: ФИНАЛ (Dark Petrol + GitHub + 2 КРУПНЫХ QR: САЙТ И @UniPuls_Bot)
     # =========================================================================
     s12 = prs.slides.add_slide(blank)
     set_bg(s12, PETROL_DARK)
-    add_pill(s12, 0.7, 0.68, 4.15, 0.36, "UNIPULSE · ЧГУ ИМ. А.А. КАДЫРОВА · КЕЙС 02", TEAL, WHITE, size=9.5, mono=True)
-    add_text(s12, 0.7, 1.26, 11.9, 1.32, "От сотен разрозненных обращений —\nк единой картине решений", size=38, bold=True, color=WHITE, line_spacing=1.12)
-    add_ecg_line(s12, 0.7, 3.04, 5.8, MINT_BRIGHT)
+    add_pill(s12, 0.65, 0.60, 4.15, 0.34, "UNIPULSE · ЧГУ ИМ. А.А. КАДЫРОВА · КЕЙС 02", TEAL, WHITE, size=9.2, mono=True)
+    add_text(s12, 0.65, 1.14, 6.75, 1.28, "От сотен обращений —\nк единой картине решений", size=34, bold=True, color=WHITE, line_spacing=1.12)
+    add_ecg_line(s12, 0.65, 2.74, 5.5, MINT_BRIGHT)
     add_text(
-        s12, 0.7, 3.36, 11.2, 0.86,
-        "Полностью работающая система: умный ИИ с разделением сложных жалоб и живыми характеристиками, защищённая Админ-панель (111/222 + PDF проректору), 2 Telegram-бота и 2 Mini App с голосом, фото и обратным Push.",
-        size=14.5, color=INK_LIGHT, line_spacing=1.28,
+        s12, 0.65, 3.04, 6.65, 1.15,
+        "Полностью работающая ИИ-экосистема: разделение сложных жалоб, живые характеристики, защищённая Админ-панель (111/222 + PDF проректору), 2 Telegram-бота и 2 Mini App с голосом, фото и обратным Push.",
+        size=13, color=INK_LIGHT, line_spacing=1.28,
     )
 
-    cards_12 = [
-        ("Открытый репозиторий GitHub", "github.com/klasnas95/UniPulse", "Запуск за 3 команды · Docker · README · 24/24 автотеста pytest", 12.5),
-        ("Живые боты и Mini App", "@UniPuls_Bot\n@UniPulseAdm_Bot", "Готовы прямо сейчас принять голосовое, фото или 2 проблемы в 1 сообщении!", 12.5),
-        ("Доказанное качество ИИ", "96.0% · 93.5% ARI · 1.2 с", "Проверено на 100 новых (Holdout) и всех 495 обращениях · 0% утечки ПДн", 12.5),
+    # Левые нижние карточки: GitHub + Доказанное качество
+    left_cards_12 = [
+        ("Репозиторий GitHub", "github.com/klasnas95/UniPulse", "Запуск за 3 команды · Docker · 24/24 pytest"),
+        ("Качество и Админ-бот", "96.0% · 93.5% ARI · 1.2 с", "0% утечки ПДн · Админ-бот @UniPulseAdm_Bot"),
     ]
-    for i, (h, main, sub, msz) in enumerate(cards_12):
-        cx = 0.7 + i * 4.05
-        add_box(s12, cx, 4.50, 3.85, 2.04, PETROL_CARD, line_color=TEAL if i == 0 else PETROL_LINE, line_width=1.3, radius=0.05)
-        add_text(s12, cx + 0.20, 4.68, 3.45, 0.28, h, size=11, bold=True, color=MINT_BRIGHT)
-        add_text(s12, cx + 0.20, 5.04, 3.45, 0.62, main, size=msz, bold=True, color=WHITE, font_name=FONT_MONO, line_spacing=1.2)
-        add_text(s12, cx + 0.20, 5.74, 3.45, 0.68, sub, size=11, color=INK_LIGHT, line_spacing=1.2)
+    for i, (h, main, sub) in enumerate(left_cards_12):
+        cy = 4.34 + i * 1.18
+        add_box(s12, 0.65, cy, 6.65, 1.04, PETROL_CARD, line_color=TEAL if i == 0 else PETROL_LINE, line_width=1.2, radius=0.05)
+        add_text(s12, 0.85, cy + 0.10, 6.25, 0.24, h, size=10, bold=True, color=MINT_BRIGHT)
+        add_text(s12, 0.85, cy + 0.36, 6.25, 0.34, main, size=13.5, bold=True, color=WHITE, font_name=FONT_MONO)
+        add_text(s12, 0.85, cy + 0.72, 6.25, 0.26, sub, size=10, color=INK_LIGHT)
+
+    # Правая панель: 2 КРУПНЫХ QR-КОДА (Веб-сайт и Telegram-бот @UniPuls_Bot)
+    add_box(s12, 7.55, 0.60, 5.18, 5.96, PETROL_CARD, line_color=TEAL, line_width=1.4, radius=0.03)
+    add_pill(s12, 8.15, 0.82, 3.98, 0.34, "ПРОТЕСТИРУЙТЕ ВЖИВУЮ ПРЯМО СЕЙЧАС", TEAL, WHITE, size=9.2, mono=True)
+
+    # QR 1: Сайт UniPulse
+    add_text(s12, 7.75, 1.32, 2.34, 0.30, "Веб-портал ЧГУ", size=12, bold=True, color=MINT_BRIGHT, align=PP_ALIGN.CENTER)
+    add_picture_fit(
+        s12, SHOTS_DIR / "qr_site.png",
+        7.75, 1.66, 2.34, 3.05,
+        frame_bg=WHITE, frame_border=MINT_BRIGHT, pad=0.05, radius=0.05,
+    )
+    add_text(s12, 7.75, 4.78, 2.34, 0.44, "Пульс · Качество ИИ\nУведомления · Админка", size=9.5, color=INK_LIGHT, align=PP_ALIGN.CENTER, line_spacing=1.18)
+
+    # QR 2: Telegram-бот @UniPuls_Bot
+    add_text(s12, 10.22, 1.32, 2.34, 0.30, "Бот @UniPuls_Bot", size=12, bold=True, color=MINT_BRIGHT, align=PP_ALIGN.CENTER)
+    add_picture_fit(
+        s12, SHOTS_DIR / "qr_bot.png",
+        10.22, 1.66, 2.34, 3.05,
+        frame_bg=WHITE, frame_border=MINT_BRIGHT, pad=0.08, radius=0.05,
+    )
+    add_text(s12, 10.22, 4.78, 2.34, 0.44, "Текст · Голос · Фото\nMini App · Обратный Push", size=9.5, color=INK_LIGHT, align=PP_ALIGN.CENTER, line_spacing=1.18)
+
+    # Нижняя подсказка в правой панели
+    add_box(s12, 7.75, 5.42, 4.80, 0.92, PETROL_DARK, line_color=PETROL_LINE, radius=0.06)
+    add_text(
+        s12, 7.90, 5.50, 4.50, 0.76,
+        "Наведите камеру телефона: отправьте в @UniPuls_Bot голосовое, фото или 2 проблемы в одном сообщении — и сразу увидите их на дашборде!",
+        size=10, color=INK_LIGHT, align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE, line_spacing=1.22,
+    )
 
     add_footer(s12, 12, dark=True)
-    add_notes(s12, "Спасибо за внимание! Весь исходный код, датасеты, 24 автотеста и скринкаст уже открыты на GitHub. Буду рад ответить на вопросы и показать живую работу UniPulse — можно прямо сейчас продиктовать голосовое боту или загрузить любой ваш CSV!")
+    add_notes(s12, "Спасибо за внимание! Справа два QR-кода — можно прямо сейчас навести камеру, открыть живой сайт или написать боту @UniPuls_Bot голосом, текстом или с фото. Весь код и 24 автотеста открыты на GitHub. Готов к вашим вопросам!")
 
     prs.save(str(out_path))
     print(f"Saved presentation: {out_path} ({len(prs.slides)} slides)")
