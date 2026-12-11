@@ -127,9 +127,9 @@ class AppConfig(BaseModel):
         p1 = self.admin_password.strip()
         p2 = self.admin2_password.strip()
         if p1 and hmac.compare_digest(entered, p1):
-            return {"admin_id": "111", "name": "111", "label": "Кабинет 111"}
+            return {"admin_id": "111", "name": "111", "label": "111"}
         if p2 and hmac.compare_digest(entered, p2):
-            return {"admin_id": "222", "name": "222", "label": "Кабинет 222"}
+            return {"admin_id": "222", "name": "222", "label": "222"}
         return None
 
 

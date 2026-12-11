@@ -329,19 +329,20 @@ async def _send_chat_history(target: Message, chat_id: int) -> None:
         await target.answer(f"💬 <b>Чат кабинетов 111 ↔ 222</b> пока пуст.\n{hint}", parse_mode="HTML", reply_markup=_main_menu_keyboard())
         return
 
-    lines = ["💬 <b>Чаты служб (последние сообщения):</b>\n"]
+    lines = ["💬 <b>Чаты (последние сообщения):</b>\n"]
     for m in msgs:
         src = CHANNEL_RU.get(str(m.get("source", "")), str(m.get("source", "")))
         room_tag = "📢 Общий" if m.get("room") == "general" else "💬 Личный"
         inc_tag = f" [{html.escape(str(m['incident_id']))}]" if m.get("incident_id") else ""
         lines.append(
-            f"{room_tag} · <b>Кабинет {html.escape(str(m.get('sender', '')))}</b> ({html.escape(src)}){inc_tag}:\n"
+            f"{room_tag} · <b>{html.escape(str(m.get('sender', '')))}</b> ({html.escape(src)}){inc_tag}:\n"
             f"{html.escape(str(m.get('text', '')))}"
         )
     if cab:
+        partner = "222" if cab == "111" else "111"
         lines.append(
-            f"\n<i>Вы: Кабинет {html.escape(cab)}. Обычное сообщение уйдёт в Общий чат, "
-            f"а <code>/dm текст</code> — в личный чат 111 ↔ 222.</i>"
+            f"\n<i>Вы: {html.escape(cab)}. Обычное сообщение уйдёт в Общий чат, "
+            f"а <code>/dm текст</code> — лично {partner}.</i>"
         )
     else:
         lines.append("\n<i>Чтобы отвечать прямо из Telegram, отправьте пароль своего кабинета.</i>")
@@ -634,7 +635,7 @@ async def _poll_live_complaints(bot: Bot) -> None:
                                 src_ru = CHANNEL_RU.get(src, src)
                                 inc_tag = f" · <code>{html.escape(str(ev['incident_id']))}</code>" if ev.get("incident_id") else ""
                                 msg_html = (
-                                    f"{room_label} · <b>Кабинет {html.escape(sender)}</b> ({html.escape(src_ru)}){inc_tag}:\n"
+                                    f"{room_label} · <b>{html.escape(sender)}</b> ({html.escape(src_ru)}){inc_tag}:\n"
                                     f"{html.escape(str(ev.get('text_masked', ''))[:1000])}"
                                 )
                                 for chat_id, bound_cab in list(CHAT_BINDINGS.items()):

@@ -317,8 +317,6 @@ export const AdminMiniApp: React.FC = () => {
     );
   }
 
-  const partnerId: AdminId = adminId === '111' ? '222' : '111';
-
   return (
     <div className="min-h-screen overflow-x-clip bg-paper-50 pb-20 text-ink-900">
       <header className="sticky top-0 z-30 border-b border-paper-200 bg-white/95 backdrop-blur">
@@ -482,7 +480,7 @@ export const AdminMiniApp: React.FC = () => {
                       <span className="font-mono text-ink-400">{card.appeals_count} обр.</span>
                       {card.updated_by && (
                         <span className="rounded bg-paper-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-700">
-                          Каб. {card.updated_by}
+                          {card.updated_by}
                         </span>
                       )}
                     </div>
@@ -612,7 +610,7 @@ export const AdminMiniApp: React.FC = () => {
             }`}
           >
             <MessageSquare className="h-4 w-4" />
-            Чаты (Общий · {partnerId})
+            Чаты
             {unreadChat > 0 && (
               <span className="rounded-full bg-signal-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                 {unreadChat}

@@ -330,11 +330,9 @@ export const AdminCabinetTab: React.FC<Props> = ({
     );
   }
 
-  const partnerId: AdminId = adminId === '111' ? '222' : '111';
-
   return (
     <section className="space-y-4">
-      {/* Верхняя сводка активного кабинета (111 или 222) */}
+      {/* Верхняя сводка активного пользователя (111 или 222) */}
       <div className="overflow-hidden rounded-xl border border-paper-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-paper-200 px-4 py-4 sm:px-5">
           <div className="min-w-0">
@@ -345,7 +343,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
                     adminId === '111' ? 'bg-teal-300' : 'bg-amber-300'
                   }`}
                 />
-                Кабинет {adminId}
+                {adminId}
               </span>
               <h1 className="font-display text-lg font-bold text-ink-950">
                 Админ-панель служб и ИТ
@@ -367,7 +365,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Переключатель: Задачи служб | Чат 111 <-> 222 */}
+        {/* Переключатель: Задачи | Чаты */}
         <div className="flex items-center justify-between gap-2 border-b border-paper-200 bg-paper-50/70 px-4 py-2 sm:px-5">
           <div className="inline-flex rounded-lg border border-paper-200 bg-white p-0.5 text-xs">
             <button
@@ -395,7 +393,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
               }`}
             >
               <MessageSquare className="h-3.5 w-3.5" />
-              Чаты (Общий · {partnerId})
+              Чаты
               {unreadChat > 0 && (
                 <span className="rounded-full bg-signal-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                   {unreadChat}
@@ -546,7 +544,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
                           </span>
                           {card.updated_by && (
                             <span className="rounded bg-paper-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-700">
-                              Кабинет {card.updated_by}
+                              {card.updated_by}
                             </span>
                           )}
                         </div>

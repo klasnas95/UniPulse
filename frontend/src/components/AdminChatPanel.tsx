@@ -155,7 +155,7 @@ export const AdminChatPanel: React.FC<Props> = ({
               }`}
             >
               <MessageSquare className="h-3.5 w-3.5" />
-              Личный ({adminId} ↔ {partnerId})
+              {partnerId}
               <span
                 className={`font-mono text-[10px] ${
                   room === 'dm' ? 'text-teal-300' : 'text-ink-400'
@@ -174,15 +174,12 @@ export const AdminChatPanel: React.FC<Props> = ({
         <p className="text-[11px] text-ink-500">
           {room === 'general' ? (
             <>
-              Общий канал всех служб и кабинетов · Вы:{' '}
-              <span className="font-semibold text-ink-900">Кабинет {adminId}</span>
+              Общий чат · Вы: <span className="font-semibold text-ink-900">{adminId}</span>
             </>
           ) : (
-            <>
-              Личная переписка · Вы:{' '}
-              <span className="font-semibold text-ink-900">Кабинет {adminId}</span> →{' '}
-              <span className="font-semibold text-ink-900">Кабинет {partnerId}</span>
-            </>
+            <span className="font-semibold text-ink-900">
+              {adminId} → {partnerId}
+            </span>
           )}
         </p>
       </div>
@@ -201,11 +198,11 @@ export const AdminChatPanel: React.FC<Props> = ({
           <div className="rounded-lg border border-paper-200 bg-white p-6 text-center text-xs leading-relaxed text-ink-500">
             {room === 'general' ? (
               <>
-                В <strong>Общем чате служб</strong> пока пусто. Напишите объявление или сводку по смене — её увидят все кабинеты на сайте, в Админ Mini App и в @UniPulseAdm_Bot.
+                В общем чате пока пусто. Напишите сообщение — его увидят все на сайте, в Админ Mini App и в @UniPulseAdm_Bot.
               </>
             ) : (
               <>
-                В личном чате с <strong>Кабинетом {partnerId}</strong> пока нет сообщений. Напишите — оно сразу появится на сайте, в Mini App и в Telegram.
+                Сообщений с <strong>{partnerId}</strong> пока нет. Напишите — оно сразу появится на сайте, в Mini App и в Telegram.
               </>
             )}
           </div>
@@ -218,7 +215,7 @@ export const AdminChatPanel: React.FC<Props> = ({
                 className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
               >
                 <div className="mb-1 flex items-center gap-1.5 font-mono text-[10px] text-ink-400">
-                  <span className="font-semibold text-ink-700">Кабинет {m.sender}</span>
+                  <span className="font-semibold text-ink-700">{m.sender}</span>
                   <span>· {formatClock(m.created_at)}</span>
                   <span>· {SOURCE_LABELS[m.source] || m.source}</span>
                 </div>
@@ -292,8 +289,8 @@ export const AdminChatPanel: React.FC<Props> = ({
             onChange={(e) => setText(e.target.value)}
             placeholder={
               room === 'general'
-                ? 'Написать в Общий чат служб...'
-                : `Личное сообщение в Кабинет ${partnerId}...`
+                ? 'Написать в общий чат...'
+                : `Написать ${partnerId}...`
             }
             className="min-w-0 flex-1 rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-sm text-ink-950 focus:border-ink-900 focus:bg-white focus:outline-none"
           />
