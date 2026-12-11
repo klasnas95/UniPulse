@@ -14,7 +14,12 @@ import {
   ThumbsUp,
 } from 'lucide-react';
 import { api } from '../api';
-import type { AnalysisResult, AnalystChatMessage, IncidentCard } from '../types';
+import type {
+  AnalysisResult,
+  AnalystChatMessage,
+  CreatedAppealItem,
+  IncidentCard,
+} from '../types';
 
 type MiniTab = 'chat' | 'report' | 'pulse';
 type MiniSort = 'newest' | 'count' | 'priority';
@@ -41,6 +46,7 @@ interface ChatBubble {
   content: string;
   intent?: 'chat' | 'incident_report' | 'clarify' | 'attach_photo';
   incident?: IncidentCard | null;
+  createdItems?: CreatedAppealItem[];
   statusNotice?: string;
   appealId?: string | null;
   piiCount?: number;
@@ -167,6 +173,7 @@ export const TelegramMiniApp: React.FC = () => {
     masked: string;
     incident: IncidentCard | null;
     statusNotice: string;
+    items: CreatedAppealItem[];
   } | null>(null);
 
   const haptic = (style: 'light' | 'medium' = 'light') => {
@@ -292,6 +299,7 @@ export const TelegramMiniApp: React.FC = () => {
           content: resp.reply,
           intent: resp.intent,
           incident: resp.matched_incident,
+          createdItems: resp.created_items,
           statusNotice: resp.status_notice,
           appealId: resp.created_appeal_id,
           piiCount: resp.pii_redacted_count,
@@ -334,6 +342,7 @@ export const TelegramMiniApp: React.FC = () => {
         masked: out.appeal.text_masked,
         incident: out.matched_incident,
         statusNotice: out.status_notice || '',
+        items: out.items || [],
       });
       setRepText('');
       setRepRoom('');
@@ -446,7 +455,34 @@ export const TelegramMiniApp: React.FC = () => {
                 >
                   <div className="whitespace-pre-wrap">{renderBold(m.content)}</div>
 
-                  {m.intent === 'incident_report' && m.incident && (
+                  {m.intent === 'incident_report' && m.createdItems && m.createdItems.length >= 2 ? (
+                    <div className="mt-2.5 space-y-2 rounded-xl border border-signal-500/30 bg-signal-50 p-2.5 text-xs text-ink-900">
+                      <div className="font-semibold text-ink-950">
+                        Разделено на {m.createdItems.length} отдельные заявки:
+                      </div>
+                      {m.createdItems.map((it, i) => (
+                        <div key={it.appeal_id} className="rounded-lg bg-white p-2 ring-1 ring-paper-200">
+                          <div className="font-semibold text-ink-950">
+                            {i + 1}. {it.department}
+                          </div>
+                          {it.incident_id && (
+                            <div className="mt-0.5 font-medium text-signal-600">
+                              [{it.incident_id}] {it.incident_title} ({it.appeals_count})
+                            </div>
+                          )}
+                          {it.incident_id && (
+                            <button
+                              type="button"
+                              onClick={() => jumpToCard(it.incident_id!)}
+                              className="mt-1.5 rounded-md bg-paper-50 px-2 py-0.5 text-[11px] font-semibold text-ink-950 ring-1 ring-paper-200"
+                            >
+                              Смотреть {it.incident_id} →
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : m.intent === 'incident_report' && m.incident ? (
                     <div className="mt-2.5 rounded-xl border border-signal-500/30 bg-signal-50 p-2.5 text-xs text-ink-900">
                       <div className="flex items-center justify-between gap-2 font-semibold">
                         <span>Зафиксировано ({m.appealId})</span>
@@ -473,7 +509,7 @@ export const TelegramMiniApp: React.FC = () => {
                         Смотреть в Пульсе →
                       </button>
                     </div>
-                  )}
+                  ) : null}
 
                   {m.intent !== 'incident_report' && m.cited && m.cited.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1.5 border-t border-paper-100 pt-2">
@@ -638,38 +674,65 @@ export const TelegramMiniApp: React.FC = () => {
             </form>
 
             {repDone && (
-              <div className="mt-4 space-y-1.5 rounded-xl border border-signal-500/30 bg-signal-50 p-3.5 text-xs">
-                <div className="font-semibold text-ink-950">
-                  ✅ Принято ({repDone.appealId}) → {repDone.department}
-                </div>
-                {repDone.piiCount > 0 && (
-                  <div className="text-signal-600">
-                    🛡️ Скрыто ПДн: {repDone.piiCount} — {repDone.masked}
-                  </div>
-                )}
-                {repDone.statusNotice && (
-                  <div className="rounded-lg border border-paper-200 bg-white px-2.5 py-2 font-medium text-ink-950">
-                    {repDone.statusNotice}
-                  </div>
-                )}
-                {repDone.incident && (
-                  <div className="pt-1">
-                    <div className="font-medium text-ink-900">
-                      Карточка [{repDone.incident.incident_id}]: {repDone.incident.title} ({repDone.incident.appeals_count} обращ.)
+              <div className="mt-4 space-y-2 rounded-xl border border-signal-500/30 bg-signal-50 p-3.5 text-xs">
+                {repDone.items.length >= 2 ? (
+                  <>
+                    <div className="font-semibold text-ink-950">
+                      🧠 ИИ выделил {repDone.items.length} разные проблемы и направил каждую в свою службу:
                     </div>
-                    {repDone.incident.evidence?.causal_link_ru && (
-                      <div className="mt-1 text-[11px] text-ink-600">
-                        {repDone.incident.evidence.causal_link_ru}
+                    {repDone.items.map((it, i) => (
+                      <div key={it.appeal_id} className="rounded-lg bg-white p-2.5 ring-1 ring-paper-200">
+                        <div className="font-semibold text-ink-950">
+                          {i + 1}. ({it.appeal_id}) → {it.department}
+                        </div>
+                        <div className="mt-0.5 text-ink-700">{it.text_masked}</div>
+                        {it.incident_id && (
+                          <button
+                            type="button"
+                            onClick={() => jumpToCard(it.incident_id!)}
+                            className="mt-1.5 rounded-lg bg-ink-950 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          >
+                            Открыть [{it.incident_id}]
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    <div className="font-semibold text-ink-950">
+                      ✅ Принято ({repDone.appealId}) → {repDone.department}
+                    </div>
+                    {repDone.piiCount > 0 && (
+                      <div className="text-signal-600">
+                        🛡️ Скрыто ПДн: {repDone.piiCount} — {repDone.masked}
                       </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => jumpToCard(repDone.incident!.incident_id)}
-                      className="mt-2 rounded-lg bg-ink-950 px-3 py-1.5 text-[11px] font-semibold text-white"
-                    >
-                      Открыть в Пульсе
-                    </button>
-                  </div>
+                    {repDone.statusNotice && (
+                      <div className="rounded-lg border border-paper-200 bg-white px-2.5 py-2 font-medium text-ink-950">
+                        {repDone.statusNotice}
+                      </div>
+                    )}
+                    {repDone.incident && (
+                      <div className="pt-1">
+                        <div className="font-medium text-ink-900">
+                          Карточка [{repDone.incident.incident_id}]: {repDone.incident.title} ({repDone.incident.appeals_count} обращ.)
+                        </div>
+                        {repDone.incident.evidence?.causal_link_ru && (
+                          <div className="mt-1 text-[11px] text-ink-600">
+                            {repDone.incident.evidence.causal_link_ru}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => jumpToCard(repDone.incident!.incident_id)}
+                          className="mt-2 rounded-lg bg-ink-950 px-3 py-1.5 text-[11px] font-semibold text-white"
+                        >
+                          Открыть в Пульсе
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}

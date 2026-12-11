@@ -657,6 +657,18 @@ export function App() {
                       card={activeIncident}
                       allAppealsById={appealsById}
                       departments={data.departments}
+                      onCardEnriched={(updated) => {
+                        setData((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                incidents: prev.incidents.map((c) =>
+                                  c.incident_id === updated.incident_id ? updated : c,
+                                ),
+                              }
+                            : prev,
+                        );
+                      }}
                     />
                   )}
                 </div>
@@ -824,7 +836,7 @@ export function App() {
               showToast(
                 ok
                   ? `Спасибо! Подтверждено решение ${updated.incident_id}`
-                  : `Проблема ${updated.incident_id} переоткрыта и возвращена службе`,
+                  : `Проблема ${updated.incident_id} возвращена в очередь службы («На проверке»)`,
               );
             }}
           />

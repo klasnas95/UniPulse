@@ -179,6 +179,8 @@ def add_live_appeal(payload: LiveAppealInput) -> dict[str, Any]:
         "status_notice": outcome.get("status_notice", ""),
         "created_new_incident": outcome["created_new_incident"],
         "match_score": outcome["match_score"],
+        "split_count": outcome.get("split_count", 1),
+        "items": outcome.get("items", []),
         "summary": state.ensure_demo_loaded(use_llm=False).summary.model_dump(),
     }
 

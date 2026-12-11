@@ -27,6 +27,7 @@ from .models import (
     BotSupportResponse,
     CommunityChatMessage,
     CommunityChatPostRequest,
+    CreatedAppealItem,
     Department,
     EvaluationReport,
     IncidentCard,
@@ -92,6 +93,8 @@ class AppState:
         self._community_chat: list[CommunityChatMessage] = []
         self._community_chat_seq: int = 0
         self.community_chat_revision: int = 1
+        self._enriching_ids: set[str] = set()
+        self._enriched_counts: dict[str, int] = {}
         self._lock = threading.RLock()
         self._load_default_departments()
         self._load_admin_chat()
@@ -430,35 +433,135 @@ class AppState:
             self.revision += 1
             return self.result
 
+    def _schedule_background_enrich(self, incident_ids: list[str]) -> None:
+        """Тихо доуточняет общую характеристику инцидентов через активную LLM в фоне (не блокируя ответ)."""
+        if self.config.llm.provider == "extractive_fallback":
+            return
+        targets: list[str] = []
+        with self._lock:
+            for iid in dict.fromkeys(incident_ids):
+                if iid and iid not in self._enriching_ids:
+                    self._enriching_ids.add(iid)
+                    targets.append(iid)
+        if not targets:
+            return
+
+        def _worker() -> None:
+            for iid in targets:
+                try:
+                    self.enrich_incident(iid)
+                except Exception:
+                    pass
+                finally:
+                    with self._lock:
+                        self._enriching_ids.discard(iid)
+
+        threading.Thread(target=_worker, name="unipulse-bg-enrich", daemon=True).start()
+
+    @staticmethod
+    def _build_created_item(outcome: dict[str, Any]) -> CreatedAppealItem:
+        app = outcome["appeal"]
+        inc: IncidentCard | None = outcome.get("matched_incident")
+        return CreatedAppealItem(
+            appeal_id=app.id,
+            text_masked=app.text_masked,
+            department=inc.department if inc else app.department,
+            pii_count=app.pii_count,
+            incident_id=inc.incident_id if inc else None,
+            incident_title=inc.title if inc else None,
+            appeals_count=inc.appeals_count if inc else 1,
+            status=inc.status if inc else "new",
+            resolution_eta=inc.resolution_eta if inc else "",
+            status_notice=str(outcome.get("status_notice") or ""),
+            causal_link_ru=(inc.evidence.causal_link_ru if inc else "") or "",
+            created_new_incident=bool(outcome.get("created_new_incident")),
+        )
+
     def add_live_appeal(self, payload: LiveAppealInput) -> dict[str, Any]:
+        # 1. Сначала скрываем ПДн до любого анализа ИИ (152-ФЗ) и проверяем, не указаны ли 2+ разные проблемы!
+        masked_full, full_matches = self.pipeline.pii_shield.redact(payload.text, use_ner=True)
+        split_issues = self.pipeline.llm.analyze_and_split_live_appeal(
+            masked_full,
+            building=payload.building,
+            room=payload.room,
+        )
+
+        outcomes: list[dict[str, Any]] = []
+        touched_ids: list[str] = []
+
         with self._lock:
             res = self.ensure_demo_loaded(use_llm=False)
-            outcome = self.pipeline.ingest_live_appeal(res, payload)
-            inc: IncidentCard | None = outcome.get("matched_incident")
-            outcome["status_notice"] = build_status_notice(inc)
-            watcher = self._record_watcher(
-                incident_id=inc.incident_id if inc else None,
-                tg_id=payload.reporter_tg_id,
-                username=payload.reporter_username,
-                name=payload.reporter_name,
-                appeal_id=outcome["appeal"].id,
-                channel=payload.channel,
-            )
+
+            if len(split_issues) <= 1:
+                sub_payloads = [payload]
+            else:
+                sub_payloads = [
+                    LiveAppealInput(
+                        text=str(item.get("text") or "").strip(),
+                        building=item.get("building") or None,
+                        room=item.get("room") or None,
+                        date=payload.date,
+                        channel=payload.channel,
+                        photo_url=payload.photo_url if idx == 0 else None,
+                        reporter_tg_id=payload.reporter_tg_id,
+                        reporter_username=payload.reporter_username,
+                        reporter_name=payload.reporter_name,
+                    )
+                    for idx, item in enumerate(split_issues)
+                    if str(item.get("text") or "").strip()
+                ]
+                if not sub_payloads:
+                    sub_payloads = [payload]
+
+            for idx, sp in enumerate(sub_payloads):
+                outcome = self.pipeline.ingest_live_appeal(res, sp)
+                # Если сообщение было разделено после Щита ПДн, сохраняем точный счётчик скрытых ПДн на первой заявке
+                if len(sub_payloads) > 1 and idx == 0 and full_matches and outcome["appeal"].pii_count == 0:
+                    from collections import Counter
+
+                    outcome["appeal"].pii_count = len(full_matches)
+                    outcome["appeal"].pii_types = dict(Counter(m.entity_type for m in full_matches))
+                    if outcome.get("matched_incident") is not None:
+                        outcome["matched_incident"].pii_redacted_in_cluster += len(full_matches)
+                    self.pipeline._refresh_summary_and_pulse(res)
+
+                inc: IncidentCard | None = outcome.get("matched_incident")
+                outcome["status_notice"] = build_status_notice(inc)
+                watcher = self._record_watcher(
+                    incident_id=inc.incident_id if inc else None,
+                    tg_id=payload.reporter_tg_id,
+                    username=payload.reporter_username,
+                    name=payload.reporter_name,
+                    appeal_id=outcome["appeal"].id,
+                    channel=payload.channel,
+                )
+                extra: dict[str, Any] = {}
+                if sp.photo_url:
+                    extra["photo_url"] = sp.photo_url
+                if watcher:
+                    extra["reporter"] = watcher
+                if len(sub_payloads) > 1:
+                    extra["split_part"] = f"{idx + 1}/{len(sub_payloads)}"
+                self._push_admin_event(
+                    event_type="live_appeal",
+                    appeal_id=outcome["appeal"].id,
+                    text_masked=outcome["appeal"].text_masked,
+                    channel=payload.channel,
+                    incident=inc,
+                    extra=extra or None,
+                )
+                if inc is not None:
+                    touched_ids.append(inc.incident_id)
+                outcomes.append(outcome)
+
             self.revision += 1
-            extra: dict[str, Any] = {}
-            if payload.photo_url:
-                extra["photo_url"] = payload.photo_url
-            if watcher:
-                extra["reporter"] = watcher
-            self._push_admin_event(
-                event_type="live_appeal",
-                appeal_id=outcome["appeal"].id,
-                text_masked=outcome["appeal"].text_masked,
-                channel=payload.channel,
-                incident=inc,
-                extra=extra or None,
-            )
-            return outcome
+
+        self._schedule_background_enrich(touched_ids)
+
+        primary = outcomes[0]
+        primary["split_count"] = len(outcomes)
+        primary["items"] = [self._build_created_item(o).model_dump() for o in outcomes]
+        return primary
 
     def update_incident(self, incident_id: str, action: OperatorActionRequest) -> dict[str, Any]:
         with self._lock:
@@ -472,6 +575,11 @@ class AppState:
 
             if action.status is not None:
                 card.status = action.status
+                # При закрытии или возврате в «Ожидает / Отклонено» сбрасываем устаревший ориентир ремонта
+                if action.status in {"resolved", "new", "rejected"} and action.resolution_eta is None:
+                    card.resolution_eta = ""
+                if action.status in {"new", "rejected"} and action.public_status_message is None:
+                    card.public_status_message = ""
             if action.department is not None:
                 card.department = action.department
                 card.next_step = f"Передать на проверку в «{action.department}»"
@@ -499,7 +607,7 @@ class AppState:
             return card.model_dump()
 
     def verify_incident(self, incident_id: str, req: IncidentVerifyRequest) -> dict[str, Any]:
-        """Обратная проверка студентом после статуса «Решена»: 👍 Да -> подтверждено, 👎 Нет -> авто-переоткрытие."""
+        """Обратная проверка студентом после статуса «Решена»: 👍 Да -> подтверждено, 👎 Нет -> возврат в очередь (НЕ в «Решается»)."""
         with self._lock:
             res = self.ensure_demo_loaded(use_llm=False)
             card = next((c for c in res.incidents if c.incident_id == incident_id), None)
@@ -530,7 +638,10 @@ class AppState:
                 )
             else:
                 card.reopened_count += 1
-                card.status = "in_progress" if card.resolution_eta else "new"
+                # Важно: при «Проблема не решена» карточка возвращается в «Ожидает / На проверке», а НЕ в «Решается»!
+                card.status = "new"
+                card.resolution_eta = ""
+                card.public_status_message = ""
                 note_bit = f"Переоткрыто ({who}): проблема сохраняется"
                 if req.comment and req.comment.strip():
                     note_bit += f" — {req.comment.strip()[:140]}"
@@ -904,13 +1015,19 @@ class AppState:
             return report
 
     def enrich_incident(self, incident_id: str) -> IncidentCard:
-        """Обогащает одну карточку через активную LLM (Qwen-3.8-Max / Strata) с проверкой ID."""
+        """Обогащает одну карточку через активную LLM с кэшированием и проверкой ID."""
         with self._lock:
             res = self.ensure_demo_loaded(use_llm=False)
             idx = next((i for i, c in enumerate(res.incidents) if c.incident_id == incident_id), -1)
             if idx < 0:
                 raise KeyError(f"Инцидент {incident_id} не найден")
             card = res.incidents[idx]
+            # Кэш: если карточка уже обогащена активной LLM при текущем числе обращений — не гоняем повторно
+            if (
+                card.generation_mode != "extractive_fallback"
+                and self._enriched_counts.get(incident_id) == card.appeals_count
+            ):
+                return card
             by_id = {a.id: a for a in res.appeals}
             c_appeals = [by_id[aid] for aid in card.appeal_ids if aid in by_id]
             dept_obj = next((d for d in res.departments if d.name == card.department), None)
@@ -924,21 +1041,30 @@ class AppState:
             category=card.category,
             dept_obj=dept_obj,
         )
-        # Сохраняем ручные правки оператора (статус, ETA, публичный статус, комментарий) и судебный вердикт 3 агентов
-        enriched.status = card.status
-        enriched.operator_note = card.operator_note
-        enriched.resolution_eta = card.resolution_eta
-        enriched.public_status_message = card.public_status_message
-        if card.tribunal.source.startswith("3-agents:"):
-            enriched.tribunal = card.tribunal
-            enriched.confidence = card.confidence
 
         with self._lock:
+            live_card = next((c for c in res.incidents if c.incident_id == incident_id), card)
+            # Сохраняем все живые и операторские поля карточки
+            enriched.status = live_card.status
+            enriched.operator_note = live_card.operator_note
+            enriched.resolution_eta = live_card.resolution_eta
+            enriched.public_status_message = live_card.public_status_message
+            enriched.updated_by = live_card.updated_by
+            enriched.photo_urls = list(live_card.photo_urls)
+            enriched.verified_ok_count = live_card.verified_ok_count
+            enriched.reopened_count = live_card.reopened_count
+            enriched.is_live_updated = live_card.is_live_updated
+            enriched.updated_at = live_card.updated_at
+            if live_card.tribunal.source.startswith("3-agents:"):
+                enriched.tribunal = live_card.tribunal
+                enriched.confidence = live_card.confidence
             for i, c in enumerate(res.incidents):
                 if c.incident_id == incident_id:
                     res.incidents[i] = enriched
                     break
-            res.summary.llm_mode_used = enriched.generation_mode
+            if enriched.generation_mode != "extractive_fallback":
+                self._enriched_counts[incident_id] = enriched.appeals_count
+                res.summary.llm_mode_used = enriched.generation_mode
             self.revision += 1
             return enriched
 
@@ -1066,66 +1192,110 @@ class AppState:
                 latency_ms=ai["latency_ms"],
             )
 
-        # Реальный сбой: прогоняем через Щит ПДн + кластеризацию + поднимаем карточку на #1 дашборда!
+        # Реальный сбой: поддерживаем 1 или несколько (2..4) раздельных проблем из одного сообщения!
         report_text = str(ai.get("merged_issue") or "").strip() or req.message
+        raw_issues = ai.get("issues") if isinstance(ai.get("issues"), list) else []
+        issue_specs: list[dict[str, str | None]] = [
+            {
+                "text": str(it.get("text") or "").strip(),
+                "building": it.get("building") or None,
+                "room": it.get("room") or None,
+            }
+            for it in raw_issues[:4]
+            if isinstance(it, dict) and str(it.get("text") or "").strip()
+        ]
+        if not issue_specs:
+            issue_specs = [
+                {
+                    "text": report_text,
+                    "building": ai.get("building"),
+                    "room": ai.get("room"),
+                }
+            ]
+
+        outcomes: list[dict[str, Any]] = []
+        created_items: list[CreatedAppealItem] = []
+        touched_ids: list[str] = []
+
         with self._lock:
             res = self.ensure_demo_loaded(use_llm=False)
-            outcome = self.pipeline.ingest_live_appeal(
-                res,
-                LiveAppealInput(
-                    text=report_text,
-                    building=ai.get("building"),
-                    room=ai.get("room"),
+            for idx, spec in enumerate(issue_specs):
+                outcome = self.pipeline.ingest_live_appeal(
+                    res,
+                    LiveAppealInput(
+                        text=spec["text"] or report_text,
+                        building=spec.get("building"),
+                        room=spec.get("room"),
+                        channel=req.channel,
+                        photo_url=req.photo_url if idx == 0 else None,
+                        reporter_tg_id=req.reporter_tg_id,
+                        reporter_username=req.reporter_username,
+                        reporter_name=req.user_name,
+                    ),
+                )
+                inc_for_ev: IncidentCard | None = outcome.get("matched_incident")
+                outcome["status_notice"] = build_status_notice(inc_for_ev)
+                watcher = self._record_watcher(
+                    incident_id=inc_for_ev.incident_id if inc_for_ev else None,
+                    tg_id=req.reporter_tg_id,
+                    username=req.reporter_username,
+                    name=req.user_name,
+                    appeal_id=outcome["appeal"].id,
                     channel=req.channel,
-                    photo_url=req.photo_url,
-                    reporter_tg_id=req.reporter_tg_id,
-                    reporter_username=req.reporter_username,
-                    reporter_name=req.user_name,
-                ),
-            )
-            inc_for_ev: IncidentCard | None = outcome.get("matched_incident")
-            watcher = self._record_watcher(
-                incident_id=inc_for_ev.incident_id if inc_for_ev else None,
-                tg_id=req.reporter_tg_id,
-                username=req.reporter_username,
-                name=req.user_name,
-                appeal_id=outcome["appeal"].id,
-                channel=req.channel,
-            )
+                )
+                extra: dict[str, Any] = {}
+                if idx == 0 and req.photo_url:
+                    extra["photo_url"] = req.photo_url
+                if watcher:
+                    extra["reporter"] = watcher
+                if len(issue_specs) > 1:
+                    extra["split_part"] = f"{idx + 1}/{len(issue_specs)}"
+                self._push_admin_event(
+                    event_type="live_appeal",
+                    appeal_id=outcome["appeal"].id,
+                    text_masked=outcome["appeal"].text_masked,
+                    channel=req.channel,
+                    incident=inc_for_ev,
+                    extra=extra or None,
+                )
+                if inc_for_ev is not None:
+                    touched_ids.append(inc_for_ev.incident_id)
+                outcomes.append(outcome)
+                created_items.append(self._build_created_item(outcome))
             self.revision += 1
-            extra: dict[str, Any] = {}
-            if req.photo_url:
-                extra["photo_url"] = req.photo_url
-            if watcher:
-                extra["reporter"] = watcher
-            self._push_admin_event(
-                event_type="live_appeal",
-                appeal_id=outcome["appeal"].id,
-                text_masked=outcome["appeal"].text_masked,
-                channel=req.channel,
-                incident=inc_for_ev,
-                extra=extra or None,
-            )
 
-        appeal = outcome["appeal"]
-        inc: IncidentCard | None = outcome.get("matched_incident")
+        self._schedule_background_enrich(touched_ids)
+
+        primary = outcomes[0]
+        appeal = primary["appeal"]
+        inc: IncidentCard | None = primary.get("matched_incident")
         cited = list(ai["cited_incident_ids"])
-        if inc and inc.incident_id not in cited:
-            cited.insert(0, inc.incident_id)
+        for it in created_items:
+            if it.incident_id and it.incident_id not in cited:
+                cited.append(it.incident_id)
 
-        status_notice = build_status_notice(inc)
+        notices = [it.status_notice for it in created_items if it.status_notice]
+        status_notice = "\n".join(dict.fromkeys(notices))
         reply_txt = ai["reply"]
-        if status_notice:
+        if len(created_items) >= 2:
+            if str(len(created_items)) not in reply_txt and "разделил" not in reply_txt.lower() and "разн" not in reply_txt.lower():
+                reply_txt = (
+                    f"Внимательно разобрал ваше сообщение — здесь {len(created_items)} разные проблемы, "
+                    f"направил каждую в профильную службу.\n\n{reply_txt}"
+                )
+        elif status_notice:
             reply_txt = f"{status_notice}\n\nВаш сигнал добавлен в карточку [{inc.incident_id}]." if inc else status_notice
 
+        total_pii = sum(it.pii_count for it in created_items)
         return BotSupportResponse(
             intent="incident_report",
             reply=reply_txt,
             cited_incident_ids=cited,
             created_appeal_id=appeal.id,
             matched_incident=inc,
+            created_items=created_items,
             status_notice=status_notice,
-            pii_redacted_count=appeal.pii_count,
+            pii_redacted_count=total_pii,
             provider_used=ai["provider_used"],
             latency_ms=ai["latency_ms"],
         )

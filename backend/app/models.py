@@ -203,12 +203,28 @@ class BotSupportRequest(BaseModel):
     last_incident_id: str | None = None
 
 
+class CreatedAppealItem(BaseModel):
+    appeal_id: str
+    text_masked: str
+    department: str
+    pii_count: int = 0
+    incident_id: str | None = None
+    incident_title: str | None = None
+    appeals_count: int = 1
+    status: IncidentStatus = "new"
+    resolution_eta: str = ""
+    status_notice: str = ""
+    causal_link_ru: str = ""
+    created_new_incident: bool = False
+
+
 class BotSupportResponse(BaseModel):
     intent: Literal["chat", "incident_report", "clarify", "attach_photo"]
     reply: str
     cited_incident_ids: list[str] = Field(default_factory=list)
     created_appeal_id: str | None = None
     matched_incident: IncidentCard | None = None
+    created_items: list[CreatedAppealItem] = Field(default_factory=list)
     target_incident_id: str | None = None
     status_notice: str = ""
     pii_redacted_count: int = 0

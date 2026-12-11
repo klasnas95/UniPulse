@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, Loader2, Send, ShieldCheck, X } from 'lucide-react';
 import { api } from '../api';
+import type { CreatedAppealItem } from '../types';
 
 interface Props {
   open: boolean;
@@ -11,16 +12,16 @@ interface Props {
 
 const QUICK_EXAMPLES = [
   {
+    label: '2 проблемы сразу: Wi-Fi в 3-21 + столовая',
+    text: 'В аудитории 3-21 на Дудаева пропал интернет и Wi-Fi, а ещё в столовой на Дудаева сломался терминал и огромная очередь',
+  },
+  {
     label: 'UComplex не открывается в 3-21 (+ПДн)',
     text: 'На паре в 3-21 учебного корпуса на Дудаева не открывается UComplex и онлайн-тест! Мой тел +7 928 555-01-42, Иванов Алексей Петрович',
   },
   {
     label: 'Холодные радиаторы в 3-21',
     text: 'В 3-21 на бульваре Дудаева 17 совсем не греют батареи, сидим в куртках',
-  },
-  {
-    label: 'Проектор в ауд. 3-42',
-    text: 'В аудитории 3-42 на Дудаева проектор включается, но экран синий, презентацию не видно',
   },
 ];
 
@@ -45,6 +46,8 @@ export const ReportIncidentModal: React.FC<Props> = ({
     incidentCount: number;
     causalLink: string;
     statusNotice: string;
+    splitCount: number;
+    items: CreatedAppealItem[];
   } | null>(null);
 
   useEffect(() => {
@@ -66,16 +69,19 @@ export const ReportIncidentModal: React.FC<Props> = ({
     try {
       const out = await api.submitLiveAppeal(text.trim(), building.trim(), room.trim());
       const inc = out.matched_incident;
+      const items = out.items || [];
       setResult({
         appealId: out.appeal.id,
         department: out.appeal.department,
-        piiCount: out.appeal.pii_count,
+        piiCount: items.length > 1 ? items.reduce((s, x) => s + (x.pii_count || 0), 0) : out.appeal.pii_count,
         maskedText: out.appeal.text_masked,
         incidentId: inc ? inc.incident_id : null,
         incidentTitle: inc ? inc.title : null,
         incidentCount: inc ? inc.appeals_count : 1,
         causalLink: inc?.evidence?.causal_link_ru || '',
         statusNotice: out.status_notice || '',
+        splitCount: out.split_count || items.length || 1,
+        items,
       });
       setText('');
       setBuilding('');
@@ -188,46 +194,98 @@ export const ReportIncidentModal: React.FC<Props> = ({
         </form>
 
         {result && (
-          <div className="mt-4 space-y-1.5 rounded-lg border border-signal-500/30 bg-signal-50 p-3.5 text-xs text-ink-900">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold">
-                Принято ({result.appealId}) → {result.department}
-              </span>
-              {result.piiCount > 0 && (
-                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-signal-600">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  ПДн скрыто: {result.piiCount}
-                </span>
-              )}
-            </div>
-            <p className="text-ink-700">{result.maskedText}</p>
-            {result.statusNotice && (
-              <div className="rounded-md border border-paper-200 bg-white px-2.5 py-2 text-xs font-medium text-ink-950">
-                {result.statusNotice}
-              </div>
-            )}
-            {result.incidentId ? (
-              <div className="pt-1">
-                <div className="font-medium text-signal-600">
-                  Связано с [{result.incidentId}] {result.incidentTitle} ({result.incidentCount} обращ.)
+          <div className="mt-4 space-y-2 rounded-lg border border-signal-500/30 bg-signal-50 p-3.5 text-xs text-ink-900">
+            {result.splitCount >= 2 && result.items.length >= 2 ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-ink-950">
+                    ИИ увидел {result.items.length} разные проблемы и направил каждую в свою службу:
+                  </span>
+                  {result.piiCount > 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-signal-600">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      ПДн: {result.piiCount}
+                    </span>
+                  )}
                 </div>
-                {result.causalLink && (
-                  <p className="mt-0.5 text-[11px] text-ink-600">{result.causalLink}</p>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onJumpToIncident(result.incidentId!);
-                  }}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-paper-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink-900 transition hover:border-ink-900"
-                >
-                  Открыть карточку {result.incidentId}
-                  <ArrowUpRight className="h-3 w-3" />
-                </button>
-              </div>
+                <div className="space-y-2">
+                  {result.items.map((it, i) => (
+                    <div
+                      key={it.appeal_id}
+                      className="rounded-lg border border-paper-200 bg-white p-2.5"
+                    >
+                      <div className="font-semibold text-ink-950">
+                        {i + 1}. ({it.appeal_id}) → {it.department}
+                      </div>
+                      <p className="mt-0.5 text-ink-700">{it.text_masked}</p>
+                      {it.status_notice && (
+                        <p className="mt-1 font-medium text-signal-warn">{it.status_notice}</p>
+                      )}
+                      {it.incident_id && (
+                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-signal-600">
+                            [{it.incident_id}] {it.incident_title} ({it.appeals_count} обращ.)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onJumpToIncident(it.incident_id!);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-paper-200 bg-paper-50 px-2 py-0.5 text-[11px] font-semibold text-ink-900 transition hover:border-ink-900"
+                          >
+                            Открыть {it.incident_id}
+                            <ArrowUpRight className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
             ) : (
-              <div className="font-medium text-ink-600">Записано как единичный сигнал на дашборде.</div>
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">
+                    Принято ({result.appealId}) → {result.department}
+                  </span>
+                  {result.piiCount > 0 && (
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-signal-600">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      ПДн скрыто: {result.piiCount}
+                    </span>
+                  )}
+                </div>
+                <p className="text-ink-700">{result.maskedText}</p>
+                {result.statusNotice && (
+                  <div className="rounded-md border border-paper-200 bg-white px-2.5 py-2 text-xs font-medium text-ink-950">
+                    {result.statusNotice}
+                  </div>
+                )}
+                {result.incidentId ? (
+                  <div className="pt-1">
+                    <div className="font-medium text-signal-600">
+                      Связано с [{result.incidentId}] {result.incidentTitle} ({result.incidentCount} обращ.)
+                    </div>
+                    {result.causalLink && (
+                      <p className="mt-0.5 text-[11px] text-ink-600">{result.causalLink}</p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onJumpToIncident(result.incidentId!);
+                      }}
+                      className="mt-2 inline-flex items-center gap-1 rounded-md border border-paper-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink-900 transition hover:border-ink-900"
+                    >
+                      Открыть карточку {result.incidentId}
+                      <ArrowUpRight className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="font-medium text-ink-600">Записано как единичный сигнал на дашборде.</div>
+                )}
+              </>
             )}
           </div>
         )}

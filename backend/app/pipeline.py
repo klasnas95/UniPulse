@@ -14,7 +14,7 @@ from .clusterer import IncidentClusterer, _days_apart
 from .config import LLMSettings
 from .embedder import EmbeddingService
 from .entity_extractor import SERVICE_TO_CAUSAL_DOMAIN, extract_entities
-from .llm_service import LLMService, build_extractive_card
+from .llm_service import LLMService, build_extractive_card, synthesize_cluster_summary
 from .models import (
     AnalysisMetricsSummary,
     AnalysisResult,
@@ -325,7 +325,18 @@ class UniPulsePipeline:
             matched_card.priority_score = round(min(100.0, matched_card.priority_score + 2.5), 1)
             if appeal.entities.building_source == "text" or appeal.entities.room_source == "text":
                 matched_card.evidence.recovered_locations_count += 1
+            for svc in appeal.entities.services:
+                if svc not in matched_card.evidence.shared_services and len(matched_card.evidence.shared_services) < 4:
+                    matched_card.evidence.shared_services.append(svc)
             c_appeals = [a for a in result.appeals if a.incident_id == matched_card.incident_id]
+            matched_card.summary = synthesize_cluster_summary(
+                appeals=c_appeals,
+                evidence=matched_card.evidence,
+                scope=matched_card.scope,
+                department=matched_card.department,
+                category=matched_card.category,
+            )
+            matched_card.generation_mode = "extractive_fallback"
             if len(c_appeals) >= 2:
                 c_vecs = self.embedder.encode([a.text_masked for a in c_appeals], task="cluster")
                 matched_card.tribunal, matched_card.confidence = IncidentClusterer.build_tribunal(

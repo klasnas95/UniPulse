@@ -368,13 +368,14 @@ def test_student_push_verify_reopen_reporters_memo_photo_and_community_chat() ->
         s_evs2 = client.get("/api/student-bot/events", params={"after": ev_s_mid}).json()["events"]
         assert any(e["event_type"] == "student_verify" and 777001122 in e["tg_ids"] for e in s_evs2)
 
-        # 4. Студент жмёт «👎 Всё ещё не работает» -> инцидент АВТОМАТИЧЕСКИ переоткрывается!
+        # 4. Студент жмёт «👎 Всё ещё не работает» -> инцидент возвращается в очередь ("new"), НЕ в "in_progress"!
         reopen = client.post(
             f"/api/incidents/{inc_id}/verify",
             json={"ok": False, "reporter_tg_id": 777001122, "reporter_username": "student_demo"},
         )
         assert reopen.status_code == 200
-        assert reopen.json()["status"] != "resolved"
+        assert reopen.json()["status"] == "new"
+        assert reopen.json()["resolution_eta"] == ""
         assert reopen.json()["reopened_count"] >= 1
 
         # 5. Генератор служебной записки проректору (JSON + кириллический PDF)
@@ -439,3 +440,67 @@ def test_student_push_verify_reopen_reporters_memo_photo_and_community_chat() ->
             app_state._community_chat_path.unlink()
         if created_photo_path and created_photo_path.exists():
             created_photo_path.unlink(missing_ok=True)
+
+
+def test_multi_issue_splitting_and_human_cluster_summary() -> None:
+    """Проверяет: 1) разделение 2 независимых проблем на 2 разные службы/карточки;
+    2) сохранение причинной пары (Wi-Fi + UComplex) как 1 проблемы;
+    3) осмысленную общую характеристику без сухого шаблона [UP-...]."""
+    client.post("/api/analyze/preset/chgu_v2", params={"use_llm": "false"})
+    client.post("/api/settings", json={"provider": "extractive_fallback"})
+
+    # 1. Проверяем осмысленную общую характеристику на карточке с интернетом в 3-21
+    analysis = client.get("/api/analysis").json()
+    inc_321 = next(
+        c for c in analysis["incidents"] if c.get("room") == "3-21" and "телекоммуникац" in c["department"].lower()
+    )
+    assert "Зафиксировано" not in inc_321["summary"]
+    assert "Характерные сигналы" not in inc_321["summary"]
+    assert "3-21" in inc_321["summary"]
+    assert "интернет" in inc_321["summary"].lower() or "сет" in inc_321["summary"].lower()
+
+    # 2. Одно сообщение с ДВУМЯ разными проблемами через /api/appeals/live -> разделяется на 2 заявки в разные службы!
+    multi_live = client.post(
+        "/api/appeals/live",
+        json={
+            "text": "В аудитории 3-21 на Дудаева пропал интернет и Wi-Fi, а ещё в столовой на Дудаева сломался терминал и огромная очередь",
+            "channel": "web",
+        },
+    )
+    assert multi_live.status_code == 200
+    ml = multi_live.json()
+    assert ml["split_count"] == 2
+    assert len(ml["items"]) == 2
+    depts = {it["department"].lower() for it in ml["items"]}
+    assert any("телекоммуникац" in d for d in depts)
+    assert any("питания" in d for d in depts)
+    assert ml["items"][0]["incident_id"] != ml["items"][1]["incident_id"]
+
+    # 3. То же самое через Telegram-поддержку (/api/bot/support)
+    multi_bot = client.post(
+        "/api/bot/support",
+        json={
+            "message": "В 3-21 на Дудаева не работает интернет, а в общежитии на Яшина нет горячей воды",
+            "channel": "telegram",
+        },
+    )
+    assert multi_bot.status_code == 200
+    mb = multi_bot.json()
+    assert mb["intent"] == "incident_report"
+    assert len(mb["created_items"]) == 2
+    assert mb["created_items"][0]["incident_id"] != mb["created_items"][1]["incident_id"]
+
+    # 4. Причинно-связанная пара в одной аудитории (Wi-Fi + UComplex + телефон) НЕ должна рваться на 2 заявки!
+    single_causal = client.post(
+        "/api/appeals/live",
+        json={
+            "text": "В 3-21 на Дудаева пропал Wi-Fi и не открывается UComplex! Мой тел +7 928 555-01-42",
+            "channel": "web",
+        },
+    )
+    assert single_causal.status_code == 200
+    sc = single_causal.json()
+    assert sc["split_count"] == 1
+    assert len(sc["items"]) == 1
+    assert sc["appeal"]["pii_count"] >= 1
+

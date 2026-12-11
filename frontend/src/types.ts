@@ -235,12 +235,28 @@ export interface AnalystChatResponse {
   latency_ms: number;
 }
 
+export interface CreatedAppealItem {
+  appeal_id: string;
+  text_masked: string;
+  department: string;
+  pii_count: number;
+  incident_id: string | null;
+  incident_title: string | null;
+  appeals_count: number;
+  status: IncidentStatus;
+  resolution_eta: string;
+  status_notice: string;
+  causal_link_ru: string;
+  created_new_incident: boolean;
+}
+
 export interface BotSupportResponse {
   intent: 'chat' | 'incident_report' | 'clarify' | 'attach_photo';
   reply: string;
   cited_incident_ids: string[];
   created_appeal_id: string | null;
   matched_incident: IncidentCard | null;
+  created_items?: CreatedAppealItem[];
   target_incident_id?: string | null;
   status_notice?: string;
   pii_redacted_count: number;

@@ -8,6 +8,7 @@ import type {
   AnalystChatResponse,
   BotSupportResponse,
   CommunityChatMessage,
+  CreatedAppealItem,
   EvaluationReport,
   IncidentCard,
   LLMProvider,
@@ -62,6 +63,8 @@ export const api = {
       status_notice?: string;
       created_new_incident: boolean;
       match_score: number;
+      split_count?: number;
+      items?: CreatedAppealItem[];
     }>('/api/appeals/live', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

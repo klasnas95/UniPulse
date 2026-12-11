@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from .clusterer import IncidentClusterer
 from .config import LLMProviderType, LLMSettings
+from .entity_extractor import extract_entities, normalize_text_for_matching
 from .models import (
     AnalysisResult,
     AnalystChatMessage,
@@ -112,6 +113,563 @@ def _compute_severity_and_priority(
     return sev, round(raw_score, 1)
 
 
+_SERVICE_TO_SPLIT_TOPIC: dict[str, str] = {
+    "Интернет / Сеть": "NET",
+    "Wi-Fi": "NET",
+    "UComplex / ЭИОС": "NET",
+    "Веб-ресурсы / Сайт": "NET",
+    "Электричество / Свет": "POWER",
+    "Отопление / Окна": "HEAT",
+    "Протечка / Кровля": "LEAK",
+    "Водоснабжение / Санузел": "WATER",
+    "Горячая вода": "WATER",
+    "Проектор": "AV_PC",
+    "ПО / Компьютеры": "AV_PC",
+    "Столовая / Оплата": "FOOD",
+    "Питьевые кулеры": "FOOD",
+    "Справки": "DOCS",
+    "Перевод между направлениями": "DOCS",
+    "Академический отпуск": "DOCS",
+    "Расписание": "SCHED",
+    "Учебные материалы": "SCHED",
+    "Стипендия / Выплаты": "MONEY",
+    "Материальная помощь": "MONEY",
+    "Турникеты / Пропуска": "ACCESS",
+    "Уборка / Благоустройство": "CLEAN",
+    "Мебель": "FURN",
+    "Двери / Ступени": "FURN",
+    "Вентиляция / Вытяжка": "VENT",
+    "Прачечная / Стирка": "LAUNDRY",
+    "Библиотека / Книги": "LIB",
+    "Научные конкурсы / Сроки": "SCIENCE",
+    "Научные конференции": "SCIENCE",
+    "Научные семинары": "SCIENCE",
+    "Инициативы / Среда": "INIT",
+    "Уличное освещение": "STREET",
+}
+
+# Причинно-связанные пары в одной аудитории/корпусе (их НЕЛЬЗЯ разделять на 2 разных обращения)
+_CAUSAL_SAME_LOC_PAIRS: set[frozenset[str]] = {
+    frozenset({"POWER", "AV_PC"}),
+    frozenset({"POWER", "NET"}),
+    frozenset({"WATER", "LAUNDRY"}),
+}
+
+_NON_ISSUE_SIGNALS = (
+    "мой тел", "мой номер", "телефон", "звонит", "пишите на", "почта", "email",
+    "проверьте пожалуйста", "разберитесь", "помогите пожалуйста", "заранее спасибо",
+    "спасибо", "благодарю", "примите меры", "срочно",
+)
+
+_PROBLEM_VERB_HINTS = (
+    "не работает", "не открыва", "не грузит", "не загружа", "не подключа", "не ловит",
+    "не гре", "не горит", "не горят", "не включа", "не выда", "не готов", "не приход",
+    "не присл", "не смыва", "не закрыв", "нет интернета", "нет сети", "нет вайф",
+    "нет wi-fi", "нет света", "нет воды", "нет горячей", "нет отопл", "нет сигнал",
+    "сломал", "сломан", "пропал", "протек", "течет", "течёт", "капает", "залива",
+    "холод", "ледян", "душн", "темн", "очеред", "давк", "искр", "морга", "мига",
+    "выбил", "обесточ", "переполнен", "мусор", "накладк", "пересечен", "задерж",
+    "ошибк", "сбой", "лег ", "лёг ", "упал", "висит", "завис", "занят", "трещин",
+    "плохо", "перегорел", "сквозняк", "дует", "предлагаю", "не хватает", "замерз",
+    "сломана", "нельзя", "невозможно", "отключ", "вырубил", "перестал", "срываются",
+)
+
+_RE_STRONG_SPLIT = re.compile(
+    r"(?i)"
+    r"(?:\n+)"
+    r"|(?:\s*;\s*)"
+    r"|(?:(?:^|[\s,.;!?]+)[1-4][).]\s+)"
+    r"|(?:,?\s+(?:а\s+ещ[её]|и\s+ещ[её]|а\s+также|кроме\s+того|плюс\s+(?:к\s+этому|ещ[её]|к\s+тому\s+же)?|вдобавок|помимо\s+этого)\s+)"
+    r"|(?:,?\s+(?:ещ[её]\s+(?:и\s+)?|также\s+)(?=(?:в\b|на\b|у\s+нас|у\s+меня|сломал|сломан|не\s+|пропал|протек|теч[её]т|холод|нет\s+|очеред|задерж|проблем|в\s+столов|в\s+общаг|в\s+общежит|в\s+деканат|в\s+библиотек|невозможно)))"
+    r"|(?:,?\s+а\s+(?=(?:в\s+(?:\d|ауд|каб|корп|столов|общаг|общежит|библиотек|холл|туалет|санузл|деканат|дудаев|шерипов|яшин|главн)|на\s+(?:дудаев|шерипов|яшин|входе|этаж|лестниц|парковк|двор))))"
+)
+
+_RE_LEADING_CONJ = re.compile(
+    r"(?i)^(?:(?:а\s+ещ[её]|и\s+ещ[её]|а\s+также|кроме\s+того|плюс\s+(?:к\s+этому|ещ[её])?|ещ[её]\s+и|ещ[её]|также|плюс|а|и|но|да\s+и)\s*,?\s*)+"
+)
+
+_NAMED_PLACE_RE = re.compile(
+    r"(?i)\b(?:столов\w*|пищеблок\w*|буфет\w*|общежити\w*|общаг\w*|библиотек\w*|деканат\w*|бухгалтери\w*|при[её]мн\w*|холл\w*|двор\w*|парковк\w*|прачечн\w*|калитк\w*|вход\w*)\b"
+)
+
+
+def _fragment_topics(frag: str) -> tuple[set[str], Any]:
+    ent = extract_entities(frag)
+    topics: set[str] = set()
+    for svc in ent.services:
+        t = _SERVICE_TO_SPLIT_TOPIC.get(svc)
+        if t:
+            topics.add(t)
+    low = normalize_text_for_matching(frag).lower()
+    if not topics:
+        if any(k in low for k in ("вайфай", "wi-fi", "интернет", "сеть", "сети", "роутер", "ucomplex", "сайт")):
+            topics.add("NET")
+        if any(k in low for k in ("свет", "ламп", "розетк", "электрич", "обесточ")):
+            topics.add("POWER")
+        if any(k in low for k in ("батаре", "радиатор", "отоплен", "холод", "окн", "дует")):
+            topics.add("HEAT")
+        if any(k in low for k in ("протек", "капает", "течет", "течёт", "крыш", "потолок")):
+            topics.add("LEAK")
+        if any(k in low for k in ("горяч", "вода", "воды", "туалет", "сануз", "кран", "раковин")):
+            topics.add("WATER")
+        if any(k in low for k in ("проектор", "компьютер", "экран", "принтер")):
+            topics.add("AV_PC")
+        if any(k in low for k in ("столов", "касс", "терминал", "обед", "буфет", "еда", "очеред")):
+            topics.add("FOOD")
+        if any(k in low for k in ("справк", "деканат", "зачетк", "зачётк", "военкомат", "перевод")):
+            topics.add("DOCS")
+        if any(k in low for k in ("расписан", "накладк", "две групп", "перенос")):
+            topics.add("SCHED")
+        if any(k in low for k in ("стипенд", "выплат", "матпомощ")):
+            topics.add("MONEY")
+        if any(k in low for k in ("турникет", "пропуск", "охран", "скуд")):
+            topics.add("ACCESS")
+        if any(k in low for k in ("мусор", "урн", "уборк", "гряз")):
+            topics.add("CLEAN")
+        if any(k in low for k in ("парт", "стул", "двер", "ручк", "ступень")):
+            topics.add("FURN")
+    return topics, ent
+
+
+def _is_actionable_issue_fragment(frag: str, topics: set[str], ent: Any) -> bool:
+    clean = frag.strip(" \t\r\n,.;:!?-—")
+    if len(clean) < 10 or len(clean.split()) < 2:
+        return False
+    low = normalize_text_for_matching(clean).lower()
+    # Отсекаем чистые подписи/контакты (например «Мой тел [ТЕЛЕФОН], [ФИО]»)
+    stripped_tags = re.sub(r"\[[А-ЯЁA-Z_]+\]", "", clean).strip(" ,.;:!?-—")
+    if len(stripped_tags) < 8:
+        return False
+    if any(s in low for s in _NON_ISSUE_SIGNALS) and not topics and not any(v in low for v in _PROBLEM_VERB_HINTS):
+        return False
+    return bool(topics or any(v in low for v in _PROBLEM_VERB_HINTS) or (ent.room and len(clean.split()) >= 3))
+
+
+def _are_fragments_distinct(
+    f1: tuple[str, set[str], Any],
+    f2: tuple[str, set[str], Any],
+) -> bool:
+    _, t1, e1 = f1
+    _, t2, e2 = f2
+
+    # 1. Явно разные аудитории или разные корпуса — всегда раздельные проблемы
+    if e1.room and e2.room and e1.room.lower() != e2.room.lower():
+        return True
+    if e1.building and e2.building and e1.building != e2.building:
+        return True
+
+    # 2. Разные непересекающиеся домены (например интернет vs столовая, свет vs батареи, проектор vs справка)
+    if t1 and t2 and not (t1 & t2):
+        # Защита причинно-следственных связок в одной комнате (например «нет света и не включаются ПК в 210»)
+        same_room_or_inherited = (
+            (e1.room and e2.room and e1.room.lower() == e2.room.lower())
+            or not e1.room
+            or not e2.room
+        )
+        if same_room_or_inherited:
+            for a in t1:
+                for b in t2:
+                    if frozenset({a, b}) in _CAUSAL_SAME_LOC_PAIRS:
+                        return False
+        return True
+
+    return False
+
+
+def split_compound_message_heuristic(
+    text: str,
+    default_building: str | None = None,
+    default_room: str | None = None,
+) -> list[dict[str, str | None]]:
+    """Аккуратно выделяет 2..4 независимые проблемы из одного сложного сообщения, не ломая причинно-следственные пары."""
+    raw = (text or "").strip()
+    single = [{"text": raw, "building": default_building, "room": default_room}]
+    if len(raw) < 22:
+        return single
+
+    # 1. Пробуем сильные маркеры перечисления / второго пункта
+    parts = [p.strip(" \t\r\n,.;:-—") for p in _RE_STRONG_SPLIT.split(raw) if p and p.strip(" \t\r\n,.;:-—")]
+
+    # 2. Если сильных маркеров не хватило — пробуем предложения [.!?]+
+    if len(parts) < 2:
+        sent_parts = [p.strip(" \t\r\n,.;:-—") for p in re.split(r"[.!?]+\s+", raw) if p.strip()]
+        if len(sent_parts) >= 2:
+            parts = sent_parts
+
+    # 3. Если всё ещё 1 кусок — проверяем «, а » / «, но » / « и » только при разных доменах/комнатах
+    if len(parts) < 2:
+        soft_parts = [
+            p.strip(" \t\r\n,.;:-—")
+            for p in re.split(r"(?i)(?:,\s*(?:а|но|и)\s+|\s+и\s+)", raw)
+            if p and p.strip(" \t\r\n,.;:-—")
+        ]
+        if len(soft_parts) >= 2:
+            parts = soft_parts
+
+    if len(parts) < 2:
+        return single
+
+    # Очищаем каждый фрагмент и оцениваем, является ли он самостоятельной проблемой
+    analyzed: list[tuple[str, set[str], Any, bool]] = []
+    for p in parts:
+        cleaned = _RE_LEADING_CONJ.sub("", p).strip(" \t\r\n,.;:-—")
+        if not cleaned:
+            continue
+        topics, ent = _fragment_topics(cleaned)
+        actionable = _is_actionable_issue_fragment(cleaned, topics, ent)
+        analyzed.append((cleaned, topics, ent, actionable))
+
+    if len(analyzed) < 2:
+        return single
+
+    # Склеиваем обратно соседние части, которые относятся к одной проблеме (или несамостоятельные хвосты)
+    merged: list[tuple[str, set[str], Any]] = []
+    for text_p, topics_p, ent_p, actionable_p in analyzed:
+        if not merged:
+            merged.append((text_p, topics_p, ent_p))
+            continue
+        prev_txt, prev_topics, prev_ent = merged[-1]
+        prev_actionable = _is_actionable_issue_fragment(prev_txt, prev_topics, prev_ent)
+        if actionable_p and prev_actionable and _are_fragments_distinct(
+            (prev_txt, prev_topics, prev_ent), (text_p, topics_p, ent_p)
+        ):
+            merged.append((text_p, topics_p, ent_p))
+        else:
+            comb = f"{prev_txt}, {text_p}"
+            comb_topics, comb_ent = _fragment_topics(comb)
+            merged[-1] = (comb, comb_topics, comb_ent)
+
+    if len(merged) < 2:
+        return single
+
+    # Ограничиваем до 4 проблем и аккуратно наследуем локацию (только если во 2-м фрагменте нет своего места/здания)
+    first_ent = merged[0][2]
+    inherited_bldg = first_ent.building or default_building
+    inherited_room = first_ent.room or default_room
+
+    out: list[dict[str, str | None]] = []
+    for idx, (frag_txt, _topics, ent) in enumerate(merged[:4]):
+        pretty = frag_txt[0].upper() + frag_txt[1:] if len(frag_txt) > 1 else frag_txt.upper()
+        has_own_place = bool(ent.building or ent.room or _NAMED_PLACE_RE.search(frag_txt))
+        bldg = ent.building or (default_building if not has_own_place else None)
+        rm = ent.room or (default_room if not has_own_place else None)
+
+        # Если во второй части явно «там же» или вообще нет места, и 1-я часть была в конкретном корпусе/комнате —
+        # наследуем локацию 1-й части, но только если во 2-й нет общевузовской темы (справки/стипендия/расписание)
+        is_campus_topic = bool(_topics & {"DOCS", "MONEY", "SCHED", "SCIENCE"})
+        if idx > 0 and not has_own_place and not is_campus_topic:
+            if not bldg and inherited_bldg:
+                bldg = inherited_bldg
+            if not rm and inherited_room and inherited_room[0].isdigit():
+                rm = inherited_room
+
+        out.append({"text": pretty, "building": bldg, "room": rm})
+    return out
+
+
+def _plural_ru_prepositional(n: int) -> str:
+    """«1 обращении» / «2 обращениях» / «35 обращениях»."""
+    mod100 = n % 100
+    mod10 = n % 10
+    if mod10 == 1 and mod100 != 11:
+        return f"{n} обращении"
+    return f"{n} обращениях"
+
+
+def _format_location_phrase(building: str | None, room: str | None, scope: str) -> str:
+    """Строит естественную русскую фразу локации для общей характеристики проблемы."""
+    if scope == "campus_systemic" and not room and not building:
+        return "На уровне всего университета"
+
+    bldg_phrase = ""
+    if building:
+        b = building.strip()
+        b_low = b.lower()
+        if "столов" in b_low:
+            addr = b.split(",", 1)[1].strip() if "," in b else ""
+            bldg_phrase = f"в столовой ({addr})" if addr else "в столовой"
+        elif "пищеблок" in b_low:
+            addr = b.split(",", 1)[1].strip() if "," in b else ""
+            bldg_phrase = f"в пищеблоке ({addr})" if addr else "в пищеблоке"
+        elif "библиотек" in b_low:
+            addr = b.split(",", 1)[1].strip() if "," in b else ""
+            bldg_phrase = f"в библиотеке ({addr})" if addr else "в библиотеке"
+        elif "общежити" in b_low:
+            addr = b.split(",", 1)[1].strip() if "," in b else ""
+            bldg_phrase = f"в общежитии ({addr})" if addr else f"в {b}"
+        elif b_low.startswith("учебный корпус"):
+            rest = b[len("Учебный корпус"):].strip(" ,")
+            bldg_phrase = f"в учебном корпусе ({rest})" if rest else "в учебном корпусе"
+        elif b_low.startswith("главный корпус"):
+            bldg_phrase = "в Главном корпусе"
+        elif b_low.startswith("корпус"):
+            bldg_phrase = f"в Корпусе{b[len('Корпус'):]}"
+        else:
+            bldg_phrase = f"в локации «{b}»"
+
+    room_phrase = ""
+    if room:
+        r = room.strip()
+        r_low = r.lower()
+        # Не дублируем «в столовой, в столовой»
+        if not (building and not r[0].isdigit() and r_low in building.lower()):
+            if r[0].isdigit():
+                if building and "общежити" in building.lower():
+                    room_phrase = f"в комнате {r}"
+                else:
+                    room_phrase = f"в аудитории {r}"
+            else:
+                named_map = {
+                    "столовая": "в столовой",
+                    "прачечная": "в прачечной",
+                    "холл": "в холле",
+                    "двор": "во дворе и на территории",
+                    "калитка": "у входа и калитки",
+                    "кухня": "на кухне",
+                    "библиотека": "в библиотеке",
+                }
+                room_phrase = named_map.get(r_low, f"в зоне «{r}»")
+
+    if bldg_phrase and room_phrase:
+        raw = f"{bldg_phrase}, {room_phrase}"
+    elif bldg_phrase:
+        raw = f"по всему зданию ({bldg_phrase})" if scope == "building_systemic" else bldg_phrase
+    elif room_phrase:
+        raw = room_phrase
+    elif scope == "campus_systemic":
+        raw = "на уровне всего университета"
+    else:
+        raw = "в университете"
+    return raw[0].upper() + raw[1:]
+
+
+# Словарь проверяемых симптомов по доменам (фраза попадает в характеристику ТОЛЬКО при реальном совпадении в текстах!)
+_DOMAIN_SUMMARY_PROFILES: dict[str, dict[str, Any]] = {
+    "NET": {
+        "headline": "отсутствует стабильный доступ в интернет и к учебным сервисам",
+        "headline_single": "сообщается о сбое доступа в интернет",
+        "symptoms": [
+            (r"интернет|инет|выход\w*\s+в\s+сет|выйти\s+в\s+сет|нет\s+сети|пропал\w*\s+сет|офлайн|подключени", "невозможно выйти в сеть и обрывается подключение"),
+            (r"wi[\-\s]?fi|вай[\-\s]?фай|точк\w*\s+доступа|беспроводн", "не работает или не подключается Wi-Fi"),
+            (r"ucomplex|юкомплекс|укомплекс|эиос|личн\w*\s+кабинет|портал|502|504|авторизац", "не открывается личный кабинет UComplex / ЭИОС"),
+            (r"сайт|страниц|браузер|тест|гугл|google|яндекс|moodle", "не загружаются учебные сайты и онлайн-тесты"),
+            (r"роутер|коммутатор|кабел", "фиксируется сбой сетевого оборудования"),
+        ],
+        "hypothesis": "Вероятнее всего, неисправна точка доступа, сетевой узел или канал связи — требуется проверка ИТ-службы.",
+    },
+    "POWER": {
+        "headline": "возникли неполадки с освещением и электропитанием",
+        "headline_single": "сообщается о неисправности освещения или электропитания",
+        "symptoms": [
+            (r"ламп|светильник|перегорел|не\s+гор|темн|полумрак", "не горят светильники и не хватает освещения"),
+            (r"мига|морга", "мигают лампы, что мешает проведению занятий"),
+            (r"розетк|питани|обесточ|напряжен|щитк|автомат|выбил", "отсутствует питание в розетках или выбивает автомат"),
+            (r"искр|замыкан", "есть признаки небезопасного замыкания"),
+        ],
+        "hypothesis": "Вероятная причина — перегоревшие светильники, неисправность линии электропитания или автомата в щитке.",
+    },
+    "HEAT": {
+        "headline": "зафиксированы жалобы на холод и работу системы отопления",
+        "headline_single": "сообщается о холоде и проблемах с отоплением",
+        "symptoms": [
+            (r"батаре|радиатор|отоплен|ледян", "батареи остаются холодными и отопление не справляется"),
+            (r"холод|замерз|куртк|пуховик|кочене", "в помещении слишком низкая температура, заниматься приходится в верхней одежде"),
+            (r"окн|сквозняк|дует|створк|ручк", "дует из окон или неисправна оконная фурнитура"),
+        ],
+        "hypothesis": "Требуется проверка стояка отопления, регулировка радиаторов и герметичности окон.",
+    },
+    "LEAK": {
+        "headline": "выявлена протечка и следы сырости",
+        "headline_single": "сообщается о протечке и сырости",
+        "symptoms": [
+            (r"протек|капает|теч[её]т|залива", "вода протекает с потолка или кровли"),
+            (r"луж|мокр|сырост|штукатурк", "образуются лужи и повреждается отделка помещения"),
+        ],
+        "hypothesis": "Вероятная причина — повреждение кровли или инженерных коммуникаций над помещением.",
+    },
+    "WATER": {
+        "headline": "наблюдаются перебои с водоснабжением и работой сантехники",
+        "headline_single": "сообщается о проблеме с водой или сантехникой",
+        "symptoms": [
+            (r"горяч\w*\s+вод|душ|бойлер|ледян\w*\s+вод", "отсутствует горячая вода"),
+            (r"нет\s+вод|пропала\s+вод|отключил\w*\s+вод|кран", "отсутствует подача воды в кранах"),
+            (r"туалет|санузл|раковин|бач[ое]к|не\s+смыва", "неисправно сантехническое оборудование"),
+        ],
+        "hypothesis": "Требуется оперативный осмотр водопроводного узла, бойлера или сантехники.",
+    },
+    "AV_PC": {
+        "headline": "выявлена неисправность учебного и компьютерного оборудования",
+        "headline_single": "сообщается о неисправности проектора или компьютеров",
+        "symptoms": [
+            (r"проектор|hdmi|нет\s+сигнала|слайд|презентац|синий\s+экран", "проектор не выводит изображение или выдаёт «Нет сигнала»"),
+            (r"компьютер|пк\b|монитор|не\s+включа|рабоч\w*\s+станц", "компьютеры не включаются или работают со сбоями"),
+            (r"среда\s+разработ|программ|ide|редактор|принтер|сканер|клавиатур", "недостаёт нужного ПО или неисправна периферия"),
+        ],
+        "hypothesis": "Необходима диагностика проекционного кабеля, рабочих станций и программной среды на месте.",
+    },
+    "FOOD": {
+        "headline": "зафиксированы сбои в обслуживании столовой и очереди",
+        "headline_single": "сообщается о проблеме в столовой",
+        "symptoms": [
+            (r"терминал|безнал|карт|оплат|касс|эквайринг", "не проходит безналичная оплата или не работает кассовый терминал"),
+            (r"очеред|не\s+успева|долго|до\s+входа", "на переменах скапливаются большие очереди и студенты не успевают пообедать"),
+            (r"кулер|питьев", "пустуют или не работают питьевые кулеры"),
+        ],
+        "hypothesis": "Рекомендуется проверить кассовый терминал и оптимизировать поток выдачи в часы пик.",
+    },
+    "DOCS": {
+        "headline": "наблюдаются задержки оформления и выдачи студенческих документов",
+        "headline_single": "сообщается о задержке оформления справок или документов",
+        "symptoms": [
+            (r"справк|обучени|военкомат", "заказанные справки не готовы в срок или отсутствуют при обращении"),
+            (r"ucomplex|личн\w*\s+кабинет|заявк", "заявки через личный кабинет долго остаются без ответа"),
+            (r"перевод|академ|студбилет|зач[её]тк", "неясен статус оформления перевода, академотпуска или студбилета"),
+        ],
+        "hypothesis": "Вероятно накопилась очередь обработки заявок между личным кабинетом и отделом кадров.",
+    },
+    "SCHED": {
+        "headline": "выявлены накладки и расхождения в расписании занятий",
+        "headline_single": "сообщается о накладке в расписании занятий",
+        "symptoms": [
+            (r"две\s+групп|накладк|пересечен|занят|выгнали", "в одну аудиторию одновременно назначены разные группы"),
+            (r"стенд|сайт|перенос|другом\s+кабинет|разное\s+время", "данные на сайте, стенде и в кабинете расходятся"),
+            (r"задани|методичк|материал|лаборатор", "отсутствуют или не открываются учебные материалы"),
+        ],
+        "hypothesis": "Требуется сверка актуального расписания и синхронизация изменений на сайте и стендах.",
+    },
+    "MONEY": {
+        "headline": "зафиксированы массовые вопросы по начислению стипендий и выплат",
+        "headline_single": "сообщается о задержке или вопросе по выплатам",
+        "symptoms": [
+            (r"стипенди|выплат|перечислен|нет\s+поступлен", "не поступили ожидаемые выплаты стипендии"),
+            (r"матпомощ|материальн|соцстипенд", "студенты уточняют сроки и статус заявлений на материальную помощь"),
+            (r"квитанц|оплат\w*\s+обуч", "есть вопросы по квитанциям и оплате обучения"),
+        ],
+        "hypothesis": "Целесообразно проверить реестр начислений и опубликовать единое разъяснение по срокам выплат.",
+    },
+    "ACCESS": {
+        "headline": "зафиксированы сбои пропускной системы и турникетов",
+        "headline_single": "сообщается о сбое турникета или пропуска",
+        "symptoms": [
+            (r"турникет|считывател|пропуск|скуд|магнитн", "не срабатывают пропуска или неисправен турникет"),
+            (r"давк|пробк|очеред\w*\s+на\s+входе|калитк", "у входа образуется затор перед началом занятий"),
+        ],
+        "hypothesis": "Требуется проверка считывателей СКУД и настройка пропускного режима в утренний пик.",
+    },
+    "INIT": {
+        "headline": "собраны схожие предложения студентов по улучшению кампусной среды",
+        "headline_single": "поступило предложение по улучшению университетской среды",
+        "symptoms": [
+            (r"заряд|розетк.*студент|телефон|ноутбук", "предлагается установить дополнительные точки зарядки для гаджетов"),
+            (r"календар|мероприят|событи|каталог", "нужен единый календарь университетских мероприятий"),
+            (r"тихие\s+места|самостоятельн|столов|зону|велопарковк", "не хватает оборудованных зон для самостоятельной работы и отдыха"),
+        ],
+        "hypothesis": "Запрос носит устойчивый системный характер и может быть включён в план развития инфраструктуры ЧГУ.",
+    },
+}
+
+
+def _detect_summary_domain(evidence: ClusterEvidence, category: str, combined_low: str) -> str:
+    for svc in evidence.shared_services:
+        t = _SERVICE_TO_SPLIT_TOPIC.get(svc)
+        if t and t in _DOMAIN_SUMMARY_PROFILES:
+            return t
+    for svc, t in _SERVICE_TO_SPLIT_TOPIC.items():
+        if t in _DOMAIN_SUMMARY_PROFILES and svc.lower() in category.lower():
+            return t
+    # Проверяем по тексту на случай, если shared_services пустой (например 1 живое обращение)
+    for dom, prof in _DOMAIN_SUMMARY_PROFILES.items():
+        for pat, _desc in prof["symptoms"]:
+            if re.search(pat, combined_low, flags=re.IGNORECASE):
+                return dom
+    return ""
+
+
+def synthesize_cluster_summary(
+    appeals: list[AppealRecord],
+    evidence: ClusterEvidence,
+    scope: str,
+    department: str,
+    category: str,
+) -> str:
+    """Строит живую, осмысленную общую характеристику проблемы на естественном русском (0 выдуманных фактов)."""
+    if not appeals:
+        return f"Зафиксирована проблема по направлению «{category}» для проверки подразделением «{department}»."
+
+    dates = sorted(a.date for a in appeals if a.date)
+    date_first = dates[0] if dates else "2026-12-10"
+    date_last = dates[-1] if dates else date_first
+    loc_phrase = _format_location_phrase(evidence.matched_building, evidence.matched_room, scope)
+    combined_low = normalize_text_for_matching(" ".join(a.text_masked for a in appeals[:25])).lower()
+    dom = _detect_summary_domain(evidence, category, combined_low)
+    n = len(appeals)
+    n_prep = _plural_ru_prepositional(n)
+    main_svc = evidence.shared_services[0] if evidence.shared_services else category
+
+    if dom and dom in _DOMAIN_SUMMARY_PROFILES:
+        prof = _DOMAIN_SUMMARY_PROFILES[dom]
+        matched_symptoms: list[str] = []
+        for pat, desc in prof["symptoms"]:
+            if re.search(pat, combined_low, flags=re.IGNORECASE):
+                matched_symptoms.append(desc)
+            if len(matched_symptoms) >= 3:
+                break
+
+        if matched_symptoms:
+            if len(matched_symptoms) == 1:
+                symp_str = matched_symptoms[0]
+            else:
+                symp_str = ", ".join(matched_symptoms[:-1]) + f" и {matched_symptoms[-1]}"
+        else:
+            clean_first = appeals[0].text_masked.strip().rstrip(".!?")
+            symp_str = f"возникла ситуация: «{clean_first[:140]}»"
+
+        if n == 1:
+            return (
+                f"{loc_phrase} {prof['headline_single']}. "
+                f"В сообщении говорится, что {symp_str}. "
+                f"{prof['hypothesis']}"
+            )
+
+        period_bit = (
+            f"Сигналы поступают с {date_first} по {date_last}."
+            if date_first != date_last
+            else f"Все сигналы поступили {date_first}."
+        )
+        return (
+            f"{loc_phrase} {prof['headline']}. "
+            f"В {n_prep} говорится, что {symp_str}. "
+            f"{prof['hypothesis']} {period_bit}"
+        )
+
+    # Универсальный осмысленный синтез для любых других тем (мебель, библиотека, конференции, прачечная и т.д.)
+    def _clean_snippet(t: str) -> str:
+        s = re.sub(r"\s+", " ", t).strip().rstrip(".!?")
+        return s[:135] + ("…" if len(s) > 135 else "")
+
+    if n == 1:
+        snippet = _clean_snippet(appeals[0].text_masked)
+        return (
+            f"{loc_phrase} зафиксировано обращение по теме «{main_svc}». "
+            f"Автор сообщает: «{snippet}». "
+            f"Сигнал направлен в «{department}» для проверки и принятия мер."
+        )
+
+    s1 = _clean_snippet(appeals[0].text_masked)
+    s2 = _clean_snippet(appeals[1].text_masked) if len(appeals) > 1 else ""
+    terms_bit = ""
+    if evidence.shared_terms:
+        top_t = ", ".join(evidence.shared_terms[:4])
+        terms_bit = f" Основные упоминания касаются темы: {top_t}."
+    period_bit = f"за период {date_first}–{date_last}" if date_first != date_last else f"за {date_first}"
+    second_bit = f", а также отмечается: «{s2}»" if s2 and s2.lower() != s1.lower() else ""
+    return (
+        f"{loc_phrase} выявлена повторяющаяся проблема по направлению «{main_svc}» ({period_bit}). "
+        f"В {n_prep} пользователи указывают на схожую ситуацию — в частности: «{s1}»{second_bit}.{terms_bit} "
+        f"Обращения объединены для комплексного решения подразделением «{department}»."
+    )
+
+
 def build_extractive_card(
     incident_id: str,
     appeals: list[AppealRecord],
@@ -123,7 +681,7 @@ def build_extractive_card(
     mode_label: str = "extractive_fallback",
     sub_sim: Any = None,
 ) -> IncidentCard:
-    """Детерминированный 100% фактологический генератор карточки (без LLM, 0 галлюцинаций)."""
+    """Детерминированный 100% фактологический генератор карточки с живой характеристикой (без LLM, 0 галлюцинаций)."""
     severity, priority = _compute_severity_and_priority(appeals, scope, evidence)
     dates = sorted(a.date for a in appeals if a.date)
     date_first = dates[0] if dates else "2026-12-10"
@@ -155,14 +713,13 @@ def build_extractive_card(
 
     sample = appeals[:3]
     sample_ids = [a.id for a in sample]
-    quotes = "; ".join(f"[{a.id}] «{a.text_masked[:110].rstrip('.')}»" for a in sample)
-    if len(appeals) == 1:
-        summary = f"Зафиксировано новое живое обращение ({date_first}): {quotes}."
-    else:
-        summary = (
-            f"Зафиксировано {len(appeals)} связанных обращений за период {date_first}–{date_last}. "
-            f"Характерные сигналы: {quotes}."
-        )
+    summary = synthesize_cluster_summary(
+        appeals=appeals,
+        evidence=evidence,
+        scope=scope,
+        department=department,
+        category=category,
+    )
 
     sla_text = f" (ориентир SLA: {dept_obj.sla_hours} ч.)" if dept_obj else ""
     if scope == "campus_systemic":
@@ -620,17 +1177,21 @@ class LLMService:
             )
 
         sys_prompt = (
-            "Ты умная, вежливая и естественная ИИ-поддержка UniPulse (ЧГУ им. А.А. Кадырова). "
+            "Ты умная, вдумчивая и вежливая ИИ-поддержка UniPulse (ЧГУ им. А.А. Кадырова). "
+            "Не просто сортируй слова — осмысляй, что именно описал пользователь. "
             "Отвечай строго на русском языке в формате JSON без markdown."
         )
         name_hint = f"Имя пользователя: {user_name}\n" if user_name else ""
         user_prompt = (
             f"{name_hint}"
-            "Определи намерение пользователя (intent) с учётом ИСТОРИИ ДИАЛОГА и ответь живо, по-человечески и кратко на русском:\n"
+            "Внимательно обдумай сообщение пользователя с учётом ИСТОРИИ ДИАЛОГА, определи намерение (intent) и ответь живо и по-человечески:\n"
             '1. "chat" — приветствие, благодарность, вопрос о боте, вопрос о статусе его последней заявки или вопрос о текущей ситуации в вузе. Отвечай ТОЛЬКО по фактам сводки ниже с [INC-xx].\n'
             '2. "clarify" — пользователь сообщил о проблеме, но НЕ указал что именно или где (корпус/аудитория). Вежливо и коротко уточни недостающую деталь.\n'
-            '3. "incident_report" — пользователь сообщает о конкретной поломке/сбое ИЛИ в ответ на твоё уточнение прислал корпус/аудиторию (в этом случае объедини прошлую жалобу и новую локацию в поле merged_issue!). '
-            "Если похожая проблема уже имеет статус РЕШАЕТСЯ СЕЙЧАС — сразу напиши, что служба уже на месте, и укажи ориентир восстановления. В конце при желании можешь кратко добавить, что если нужно — можно прислать фото.\n"
+            '3. "incident_report" — пользователь сообщает о конкретной поломке/сбое ИЛИ в ответ на твоё уточнение прислал корпус/аудиторию (в этом случае объедини прошлую жалобу и новую локацию в поле issues!).\n'
+            "   ВАЖНО ДЛЯ РАЗДЕЛЕНИЯ ПРОБЛЕМ (поле issues):\n"
+            "   • Если в сообщении описана ОДНА проблема ИЛИ причина и её прямое следствие в одном месте (например: «в 3-21 нет Wi-Fi и не открывается UComplex» или «в 210 нет света и не включаются ПК») — верни 1 элемент в массиве issues.\n"
+            "   • Если пользователь в одном сообщении указал ДВЕ или БОЛЕЕ независимые разные проблемы (например: разные поломки для разных служб — интернет и столовая/батареи/справки/проектор, ЛИБО разные аудитории/корпуса) — ОБЯЗАТЕЛЬНО раздели их на отдельные самодостаточные элементы в массиве issues (от 2 до 4), сохранив локацию для каждой, и в reply прямо скажи, что увидел несколько разных проблем и направил каждую в свою службу!\n"
+            "   • Если похожая проблема уже имеет статус РЕШАЕТСЯ СЕЙЧАС — сразу напиши, что служба уже на месте, и укажи ориентир восстановления.\n"
             '4. "attach_photo" — пользователь хочет прикрепить/добавить фото или скриншот к своей заявке. Попроси отправить фото прямо сюда в чат.\n'
             f"{last_card_block}\n"
             f"ТЕКУЩАЯ СВОДКА ({result.summary.total_appeals} обр., {result.summary.total_incidents} пробл., ПДн скрыто: {result.summary.pii_total_redacted}):\n"
@@ -638,7 +1199,7 @@ class LLMService:
             + "\nПРОБЛЕМЫ:\n"
             + "\n".join(inc_lines)
             + f"\n\nСООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ: {message}\n\n"
-            'Верни строго JSON: {"intent": "chat|clarify|incident_report|attach_photo", "reply": "...", "building": null, "room": null, "merged_issue": null}'
+            'Верни строго JSON: {"intent": "chat|clarify|incident_report|attach_photo", "reply": "...", "building": null, "room": null, "merged_issue": null, "issues": [{"text": "...", "building": null, "room": null}]}'
         )
 
         messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
@@ -650,7 +1211,7 @@ class LLMService:
             if provider == "extractive_fallback":
                 break
             try:
-                raw = self._chat_messages(provider, messages, max_tokens=380)
+                raw = self._chat_messages(provider, messages, max_tokens=520)
                 if not raw:
                     continue
                 cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
@@ -671,12 +1232,38 @@ class LLMService:
                     for cid in dict.fromkeys(re.findall(r"INC-\d{2,3}", reply))
                     if cid in valid_inc_ids
                 ]
+                parsed_issues: list[dict[str, str | None]] = []
+                if intent == "incident_report":
+                    raw_issues = parsed.get("issues")
+                    if isinstance(raw_issues, list):
+                        for item in raw_issues[:4]:
+                            if isinstance(item, dict):
+                                itxt = str(item.get("text") or "").strip()
+                                if len(itxt) >= 6:
+                                    parsed_issues.append(
+                                        {
+                                            "text": itxt,
+                                            "building": str(item.get("building") or "").strip() or None,
+                                            "room": str(item.get("room") or "").strip() or None,
+                                        }
+                                    )
+                    base_txt = str(parsed.get("merged_issue") or "").strip() or message
+                    b_def = str(parsed.get("building") or "").strip() or None
+                    r_def = str(parsed.get("room") or "").strip() or None
+                    if not parsed_issues:
+                        parsed_issues = split_compound_message_heuristic(base_txt, b_def, r_def)
+                    elif len(parsed_issues) == 1:
+                        # Страховка: если LLM пропустил 2 явно несвязанных проблемы, эвристика аккуратно разделит
+                        h_check = split_compound_message_heuristic(base_txt, b_def, r_def)
+                        if len(h_check) >= 2:
+                            parsed_issues = h_check
                 return {
                     "intent": intent,
                     "reply": reply,
                     "building": parsed.get("building") or None,
                     "room": parsed.get("room") or None,
                     "merged_issue": str(parsed.get("merged_issue") or "").strip() or None,
+                    "issues": parsed_issues,
                     "target_incident_id": last_card.incident_id if (intent == "attach_photo" and last_card) else None,
                     "cited_incident_ids": cited,
                     "provider_used": f"{provider}:{self._active_model_name(provider)}",
@@ -802,12 +1389,24 @@ class LLMService:
             "ауд", "каб", "корпус", "общежит", "общаг", "столов", "душно",
         )
         if any(h in low for h in problem_hints) and len(low) >= 10:
+            split_issues = split_compound_message_heuristic(message)
+            if len(split_issues) >= 2:
+                reply_txt = (
+                    f"Внимательно разобрал ваше сообщение — в нём описаны {len(split_issues)} разные проблемы. "
+                    "Разделил их и направил каждую в нужную профильную службу!"
+                )
+            else:
+                reply_txt = (
+                    "Понял вас — фиксирую обращение и передаю в профильную службу. "
+                    "Если нужно, можете следом прислать фото."
+                )
             return {
                 "intent": "incident_report",
-                "reply": "Понял вас — фиксирую обращение и передаю в профильную службу. Если нужно, можете следом прислать фото.",
+                "reply": reply_txt,
                 "building": None,
                 "room": None,
                 "merged_issue": None,
+                "issues": split_issues,
                 "target_incident_id": None,
                 "cited_incident_ids": [],
                 "provider_used": "extractive_fallback",
@@ -823,11 +1422,92 @@ class LLMService:
             "building": None,
             "room": None,
             "merged_issue": None,
+            "issues": [],
             "target_incident_id": None,
             "cited_incident_ids": [],
             "provider_used": "extractive_fallback",
             "latency_ms": int((time.perf_counter() - t0) * 1000),
         }
+
+    def analyze_and_split_live_appeal(
+        self,
+        masked_text: str,
+        building: str | None = None,
+        room: str | None = None,
+    ) -> list[dict[str, str | None]]:
+        """Осмысляет входящее сообщение (уже без ПДн!) и разделяет его на 2..4 отдельные проблемы, если они независимы."""
+        clean = (masked_text or "").strip()
+        h_issues = split_compound_message_heuristic(clean, building, room)
+
+        # Если активен автономный режим или текст совсем короткий — мгновенно возвращаем эвристический разбор
+        if self.settings.provider == "extractive_fallback" or len(clean) < 26:
+            return h_issues
+
+        # Зовём LLM только если в сообщении потенциально есть 2+ мысли (союзы, перечисления, несколько предложений)
+        has_multi_clue = (
+            len(h_issues) >= 2
+            or bool(
+                re.search(
+                    r"(?i)(?:,|\.|;|\n|\s+и\s+|\s+а\s+|также|ещ[её]|плюс|кроме\s+того)",
+                    clean,
+                )
+            )
+        )
+        if not has_multi_clue:
+            return h_issues
+
+        sys_prompt = (
+            "Ты аналитик обращений UniPulse (ЧГУ). Внимательно обдумай сообщение и определи, "
+            "сколько НЕЗАВИСИМЫХ проблем в нём указано (от 1 до 4). Отвечай строго валидным JSON без markdown."
+        )
+        loc_hint = f" (указанные поля: корпус={building or 'нет'}, ауд.={room or 'нет'})" if (building or room) else ""
+        user_prompt = (
+            "Правила разбора:\n"
+            "1. Если описана ОДНА проблема ИЛИ причина + её прямое следствие в одном месте "
+            "(например: «в 3-21 нет Wi-Fi и не грузится UComplex», «в 210 нет света и не включаются ПК», «в 3-21 холодно и батареи ледяные») — верни РОВНО 1 элемент.\n"
+            "2. Если описаны 2 или более РАЗНЫЕ независимые проблемы (для разных служб — например интернет + столовая / батареи / справки / проектор, "
+            "или в разных аудиториях/корпусах) — раздели их на отдельные самодостаточные короткие формулировки (2..4 элемента), "
+            "сохранив реальный корпус/аудиторию для каждой (ничего не выдумывай!).\n\n"
+            f"СООБЩЕНИЕ{loc_hint}:\n{clean}\n\n"
+            'Верни строго JSON: {"issues": [{"text": "...", "building": null, "room": null}]}'
+        )
+
+        for provider in self._provider_fallback_order():
+            if provider == "extractive_fallback":
+                break
+            try:
+                raw = self._chat_complete(provider, sys_prompt, user_prompt, max_tokens=360)
+                if not raw:
+                    continue
+                cleaned_raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+                m = re.search(r"\{.*\}", cleaned_raw, flags=re.DOTALL)
+                if not m:
+                    continue
+                parsed = json.loads(m.group(0))
+                raw_items = parsed.get("issues")
+                if not isinstance(raw_items, list):
+                    continue
+                valid_items: list[dict[str, str | None]] = []
+                for item in raw_items[:4]:
+                    if not isinstance(item, dict):
+                        continue
+                    itxt = str(item.get("text") or "").strip()
+                    if len(itxt) < 6:
+                        continue
+                    ib = str(item.get("building") or "").strip() or None
+                    ir = str(item.get("room") or "").strip() or None
+                    valid_items.append({"text": itxt, "building": ib, "room": ir})
+                if len(valid_items) >= 2:
+                    return valid_items
+                if len(valid_items) == 1:
+                    # Если эвристика явно нашла 2 разные несовместимые проблемы, доверяем разделению
+                    return h_issues if len(h_issues) >= 2 else [{"text": clean, "building": building, "room": room}]
+            except Exception as exc:
+                logger.warning("Live appeal split LLM failed on %s: %s", provider, exc)
+                if not self.settings.auto_fallback:
+                    break
+
+        return h_issues
 
     def discover_causal_links(self, result: AnalysisResult) -> dict[str, Any]:
         """Глубокий ИИ-поиск скрытых причинно-следственных связей среди кандидатов одной локации."""
@@ -1259,14 +1939,26 @@ class LLMService:
         department: str,
         category: str,
     ) -> tuple[str, str]:
-        sys_prompt = "Ты аналитик UniPulse (ЧГУ им. А.А. Кадырова). Отвечай строго валидным JSON без markdown."
-        sample = appeals[:7]
+        sys_prompt = (
+            "Ты старший ИИ-аналитик UniPulse (ЧГУ им. А.А. Кадырова). "
+            "Твоя задача — осмыслить группу обращений и дать живую, понятную человеку общую характеристику проблемы "
+            "(а НЕ просто копировать сырые сообщения!). Отвечай строго валидным JSON без markdown."
+        )
+        sample = appeals[:8]
         lines = [f"- [{a.id}] ({a.date}) {a.text_masked}" for a in sample]
         user_prompt = (
-            "Сформируй карточку проблемы в JSON с ключами: title, summary, recommended_action, next_step, "
-            "severity (critical|high|medium|low), cited_ids (3–5 реальных ID из списка). "
-            "НЕ выдумывай факты; причину формулируй как гипотезу для проверки.\n\n"
-            f"Подразделение: {department} | Категория: {category} | Масштаб: {scope} ({len(appeals)} обращ.)\n"
+            "Проанализируй обращения и сформируй карточку проблемы в JSON с ключами:\n"
+            "- title: короткий понятный заголовок проблемы с локацией (до 90 символов)\n"
+            "- summary: ОСМЫСЛЕННАЯ ОБЩАЯ ХАРАКТЕРИСТИКА на естественном русском (2–4 предложения): "
+            "1) чётко скажи, где именно и что случилось (например: «В кабинете 3-21 корпуса на б-р Дудаева, 17 нет доступа в интернет»); "
+            "2) обобщи своими словами, о чём именно говорилось в сообщениях (например: «В обращениях студенты и преподаватели указывают, что невозможно выйти в сеть, пропадает Wi-Fi и не открывается UComplex»); "
+            "3) добавь короткий вывод о вероятной первопричине (как гипотезу). НЕ копируй номера [UP-...] внутрь текста summary!\n"
+            "- recommended_action: конкретный план действий для службы\n"
+            "- next_step: короткий первый шаг (до 120 символов)\n"
+            "- severity: critical|high|medium|low\n"
+            "- cited_ids: 3–5 реальных ID из списка ниже\n"
+            "НЕ выдумывай факты, которых нет в обращениях!\n\n"
+            f"Подразделение: {department} | Категория: {category} | Масштаб: {scope} (всего обращений: {len(appeals)})\n"
             f"Локация: корпус={evidence.matched_building or 'не указан'}, ауд.={evidence.matched_room or 'не указана'}\n"
             f"Обращения (без ПДн):\n" + "\n".join(lines)
         )

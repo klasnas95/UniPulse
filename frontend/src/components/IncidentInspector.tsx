@@ -1,5 +1,6 @@
-import React from 'react';
-import { ExternalLink } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ExternalLink, Loader2 } from 'lucide-react';
+import { api } from '../api';
 import type { AppealRecord, Department, IncidentCard } from '../types';
 
 const ROLE_LABELS: Record<string, string> = {
@@ -24,6 +25,7 @@ interface Props {
   card: IncidentCard;
   allAppealsById: Map<string, AppealRecord>;
   departments: Department[];
+  onCardEnriched?: (updated: IncidentCard) => void;
 }
 
 const SEV_LABELS: Record<IncidentCard['severity'], { label: string; dot: string }> = {
@@ -72,7 +74,38 @@ export const IncidentInspector: React.FC<Props> = ({
   card,
   allAppealsById,
   departments,
+  onCardEnriched,
 }) => {
+  const [enriching, setEnriching] = useState(false);
+  const attemptedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const key = `${card.incident_id}:${card.appeals_count}`;
+    if (card.generation_mode !== 'extractive_fallback' || attemptedRef.current.has(key)) {
+      setEnriching(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      attemptedRef.current.add(key);
+      setEnriching(true);
+      try {
+        const updated = await api.enrichIncident(card.incident_id);
+        if (!cancelled && updated.summary && updated.summary !== card.summary) {
+          onCardEnriched?.(updated);
+        }
+      } catch {
+        // оставляем мгновенную смысловую характеристику
+      } finally {
+        if (!cancelled) setEnriching(false);
+      }
+    }, 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [card.incident_id, card.appeals_count, card.generation_mode]);
+
   const sev = SEV_LABELS[card.severity];
   const deptObj = departments.find((d) => d.name === card.department);
   const deptSourceUrls = (deptObj?.source_url || '')
@@ -142,8 +175,19 @@ export const IncidentInspector: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Суть проблемы + актуальный статус от службы */}
+      {/* Общая характеристика ИИ + актуальный статус от службы */}
       <div className="border-b border-paper-200 px-5 py-4">
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+            Общая характеристика ИИ
+          </span>
+          {enriching && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-signal-600">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              ИИ уточняет…
+            </span>
+          )}
+        </div>
         <p className="max-w-[72ch] text-sm leading-relaxed text-ink-900">{card.summary}</p>
         {(card.status === 'in_progress' || card.status === 'resolved') && (
           <div className="mt-3 rounded-lg border border-paper-200 bg-paper-50 px-3.5 py-2.5 text-xs text-ink-800">

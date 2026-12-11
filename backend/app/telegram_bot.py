@@ -171,31 +171,57 @@ def _format_support_reply(data: dict) -> str:
     status_notice = str(data.get("status_notice") or "").strip()
 
     if data.get("intent") == "incident_report":
-        inc = data.get("matched_incident")
-        appeal_id = data.get("created_appeal_id") or ""
+        items = data.get("created_items") or []
         pii_cnt = int(data.get("pii_redacted_count") or 0)
 
-        meta_lines = [f"\n✅ <b>Зафиксировано в системе ({html.escape(appeal_id)})</b>"]
-        if status_notice and status_notice not in (data.get("reply") or ""):
-            meta_lines.append(f"🛠️ <b>Статус:</b> {html.escape(status_notice)}")
-        if pii_cnt > 0:
-            meta_lines.append(f"🛡️ <b>Щит ПДн:</b> автоматически скрыто {pii_cnt} перс. данных")
-        if inc:
-            st_lbl = ""
-            if inc.get("status") == "in_progress":
-                eta = f" (ориентир — {inc['resolution_eta']})" if inc.get("resolution_eta") else ""
-                st_lbl = f" · 🛠️ <b>решается{html.escape(eta)}</b>"
-            elif inc.get("status") == "resolved":
-                st_lbl = " · ✅ <b>решена</b>"
-            meta_lines.append(
-                f"📌 <b>Карточка [{html.escape(inc['incident_id'])}]:</b> {html.escape(inc['title'])} "
-                f"(<b>{inc['appeals_count']}</b> обращ. → {html.escape(inc['department'])}{st_lbl})"
-            )
-            causal = inc.get("evidence", {}).get("causal_link_ru")
-            if causal:
-                meta_lines.append(f"🧠 <i>{html.escape(causal)}</i>")
-            meta_lines.append("⬆️ <i>Поднято наверх живой ленты на сайте UniPulse.</i>")
-        parts.append("\n".join(meta_lines))
+        if len(items) >= 2:
+            meta_lines = [f"\n🧠 <b>Сообщение разделено на {len(items)} отдельные заявки:</b>"]
+            if pii_cnt > 0:
+                meta_lines.append(f"🛡️ <b>Щит ПДн:</b> автоматически скрыто {pii_cnt} перс. данных")
+            for idx, it in enumerate(items, start=1):
+                st_lbl = ""
+                if it.get("status") == "in_progress":
+                    eta = f" (до {it['resolution_eta']})" if it.get("resolution_eta") else ""
+                    st_lbl = f" · 🛠️ <b>решается{html.escape(eta)}</b>"
+                elif it.get("status") == "resolved":
+                    st_lbl = " · ✅ <b>решена</b>"
+                inc_id = str(it.get("incident_id") or "")
+                inc_title = str(it.get("incident_title") or "")
+                dept = str(it.get("department") or "")
+                aid = str(it.get("appeal_id") or "")
+                cnt = int(it.get("appeals_count") or 1)
+                meta_lines.append(
+                    f"{idx}. <b>[{html.escape(inc_id)}]</b> {html.escape(inc_title)} "
+                    f"(<code>{html.escape(aid)}</code>, <b>{cnt}</b> обращ. → {html.escape(dept)}{st_lbl})"
+                )
+                if it.get("status_notice"):
+                    meta_lines.append(f"   🛠️ <i>{html.escape(str(it['status_notice']))}</i>")
+            meta_lines.append("⬆️ <i>Все карточки подняты наверх живой ленты на сайте UniPulse.</i>")
+            parts.append("\n".join(meta_lines))
+        else:
+            inc = data.get("matched_incident")
+            appeal_id = data.get("created_appeal_id") or ""
+            meta_lines = [f"\n✅ <b>Зафиксировано в системе ({html.escape(appeal_id)})</b>"]
+            if status_notice and status_notice not in (data.get("reply") or ""):
+                meta_lines.append(f"🛠️ <b>Статус:</b> {html.escape(status_notice)}")
+            if pii_cnt > 0:
+                meta_lines.append(f"🛡️ <b>Щит ПДн:</b> автоматически скрыто {pii_cnt} перс. данных")
+            if inc:
+                st_lbl = ""
+                if inc.get("status") == "in_progress":
+                    eta = f" (ориентир — {inc['resolution_eta']})" if inc.get("resolution_eta") else ""
+                    st_lbl = f" · 🛠️ <b>решается{html.escape(eta)}</b>"
+                elif inc.get("status") == "resolved":
+                    st_lbl = " · ✅ <b>решена</b>"
+                meta_lines.append(
+                    f"📌 <b>Карточка [{html.escape(inc['incident_id'])}]:</b> {html.escape(inc['title'])} "
+                    f"(<b>{inc['appeals_count']}</b> обращ. → {html.escape(inc['department'])}{st_lbl})"
+                )
+                causal = inc.get("evidence", {}).get("causal_link_ru")
+                if causal:
+                    meta_lines.append(f"🧠 <i>{html.escape(causal)}</i>")
+                meta_lines.append("⬆️ <i>Поднято наверх живой ленты на сайте UniPulse.</i>")
+            parts.append("\n".join(meta_lines))
     elif status_notice and status_notice not in (data.get("reply") or ""):
         parts.append(f"\n🛠️ <b>Актуальный статус:</b> {html.escape(status_notice)}")
 
@@ -203,6 +229,25 @@ def _format_support_reply(data: dict) -> str:
 
 
 def _format_forced_intake_reply(data: dict) -> str:
+    items = data.get("items") or []
+    if len(items) >= 2:
+        lines = [f"🧠 <b>Сообщение разделено на {len(items)} разные проблемы и направлено в службы:</b>"]
+        total_pii = sum(int(it.get("pii_count") or 0) for it in items)
+        if total_pii > 0:
+            lines.append(f"🛡️ <b>Щит ПДн:</b> скрыто {total_pii} перс. данных до анализа")
+        for idx, it in enumerate(items, start=1):
+            lines.append(
+                f"{idx}. <b>[{html.escape(str(it.get('incident_id') or ''))}]</b> "
+                f"{html.escape(str(it.get('incident_title') or ''))} → "
+                f"<i>{html.escape(str(it.get('department') or ''))}</i> "
+                f"(<code>{html.escape(str(it.get('appeal_id') or ''))}</code>, "
+                f"<b>{int(it.get('appeals_count') or 1)}</b> обращ.)"
+            )
+            if it.get("status_notice"):
+                lines.append(f"   🛠️ {html.escape(str(it['status_notice']))}")
+        lines.append("⬆️ <i>Все карточки подняты наверх ленты на сайте.</i>")
+        return "\n".join(lines)
+
     appeal = data["appeal"]
     inc = data.get("matched_incident")
     status_notice = str(data.get("status_notice") or "").strip()
@@ -450,10 +495,10 @@ async def cb_verify_resolution(callback: CallbackQuery) -> None:
                 parse_mode="HTML",
             )
     else:
-        await callback.answer("Проблема переоткрыта и возвращена в службу!")
+        await callback.answer("Проблема возвращена в очередь службы!")
         if callback.message:
             await callback.message.edit_text(  # type: ignore[union-attr]
-                f"🔄 <b>Принято!</b> Проблема <b>[{html.escape(inc_id)}]</b> автоматически переоткрыта и срочно возвращена дежурной службе.",
+                f"🔄 <b>Принято!</b> Проблема <b>[{html.escape(inc_id)}]</b> возвращена в очередь службы (статус «На проверке»). Дежурные уже получили срочное уведомление.",
                 parse_mode="HTML",
             )
 
