@@ -443,7 +443,10 @@ async def handle_voice_message(message: Message, bot: Bot) -> None:
                 },
             )
             if resp.status_code != 200:
-                detail = resp.json().get("detail", f"HTTP {resp.status_code}")
+                try:
+                    detail = resp.json().get("detail", f"HTTP {resp.status_code}")
+                except Exception:
+                    detail = f"Ошибка сервера ({resp.status_code})"
                 await wait_msg.edit_text(f"⚠️ {html.escape(str(detail))}", parse_mode="HTML")
                 return
             data = resp.json()

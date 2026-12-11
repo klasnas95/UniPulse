@@ -46,10 +46,12 @@ def _get_whisper_model() -> Any:
 
 
 def _convert_audio_to_wav(src_bytes: bytes, ext: str = ".ogg") -> Path:
-    """Конвертирует аудио (.ogg/.oga/.mp3/.m4a/.wav) в 16kHz mono WAV."""
+    """Конвертирует аудио (.ogg/.oga/.mp3/.m4a/.wav) в 16kHz mono WAV (без утечки файловых дескрипторов на Windows)."""
     safe_ext = ext if ext.startswith(".") else f".{ext}"
-    tmp_in = Path(tempfile.mkstemp(suffix=safe_ext)[1])
-    tmp_wav = Path(tempfile.mkstemp(suffix=".wav")[1])
+    tmp_dir = Path(tempfile.gettempdir())
+    token = uuid.uuid4().hex[:12]
+    tmp_in = tmp_dir / f"unipulse_in_{token}{safe_ext}"
+    tmp_wav = tmp_dir / f"unipulse_wav_{token}.wav"
     tmp_in.write_bytes(src_bytes)
 
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -81,14 +83,28 @@ def transcribe_voice_bytes(audio_bytes: bytes, filename: str = "voice.ogg") -> t
     audio_path = _convert_audio_to_wav(audio_bytes, ext=ext)
 
     try:
-        # 1. Локальный faster-whisper (оффлайн, 152-ФЗ)
+        # 1. Локальный faster-whisper (оффлайн, 152-ФЗ) — передаём float32-массив из WAV (минуя несовместимость PyAV 19)
         try:
+            import numpy as np
+            from scipy.io import wavfile
+
             model = _get_whisper_model()
+            audio_input: Any = str(audio_path)
+            if audio_path.suffix.lower() == ".wav":
+                sr_rate, pcm = wavfile.read(str(audio_path))
+                if pcm.ndim > 1:
+                    pcm = pcm.mean(axis=1)
+                if np.issubdtype(pcm.dtype, np.integer):
+                    pcm = pcm.astype(np.float32) / float(np.iinfo(pcm.dtype).max)
+                else:
+                    pcm = pcm.astype(np.float32)
+                if sr_rate == 16000:
+                    audio_input = pcm
             segments, _info = model.transcribe(
-                str(audio_path),
+                audio_input,
                 language="ru",
                 beam_size=1,
-                vad_filter=True,
+                vad_filter=False,
             )
             text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
             if text:
@@ -112,7 +128,10 @@ def transcribe_voice_bytes(audio_bytes: bytes, filename: str = "voice.ogg") -> t
 
         raise RuntimeError("Не удалось распознать речь. Попробуйте сказать чуть громче или написать текстом.")
     finally:
-        audio_path.unlink(missing_ok=True)
+        try:
+            audio_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def save_uploaded_photo(image_bytes: bytes) -> tuple[str, Path, bytes]:
