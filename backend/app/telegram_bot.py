@@ -15,11 +15,12 @@ import httpx
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BotCommand,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    MenuButtonWebApp,
+    MenuButtonCommands,
     Message,
     WebAppInfo,
 )
@@ -50,6 +51,7 @@ def _miniapp_url(path: str = "/miniapp") -> str:
 
 
 def _main_keyboard() -> InlineKeyboardMarkup:
+    """Компактное меню ссылок — показывается ТОЛЬКО по /start и /menu, не под каждым ответом ИИ."""
     rows: list[list[InlineKeyboardButton]] = []
     if PUBLIC_APP_URL.startswith("https://"):
         rows.append([
@@ -60,14 +62,22 @@ def _main_keyboard() -> InlineKeyboardMarkup:
         ])
         rows.append([
             InlineKeyboardButton(
-                text="🌐 Дашборд аналитика (сайт)",
+                text="🌐 Открыть сайт UniPulse",
                 url=PUBLIC_APP_URL,
             )
         ])
-    rows.append([InlineKeyboardButton(text="🤖 Спросить ИИ: что и где не так?", callback_data="ask_overview")])
-    rows.append([InlineKeyboardButton(text="⚡ Тест сбоя: не открывается UComplex в 3-21", callback_data="demo_causal_305")])
-    rows.append([InlineKeyboardButton(text="📄 PDF-отчёт (/report)", callback_data="get_report")])
+    rows.append([InlineKeyboardButton(text="📄 Скачать PDF-отчёт", callback_data="get_report")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+BOT_COMMANDS = [
+    BotCommand(command="start", description="Открыть UniPulse · ЧГУ"),
+    BotCommand(command="menu", description="Главное меню и Mini App"),
+    BotCommand(command="status", description="Пульс университета сейчас"),
+    BotCommand(command="report", description="Скачать PDF-отчёт"),
+    BotCommand(command="ask", description="Спросить ИИ-поддержку"),
+    BotCommand(command="appeal", description="Сообщить о сбое"),
+]
 
 
 def _format_markdown_to_html(text: str) -> str:
@@ -193,13 +203,21 @@ async def cmd_start(message: Message) -> None:
     hi = f"Привет, {html.escape(name)}!" if name else "Привет!"
     text = (
         f"<b>{hi} Я ИИ-поддержка UniPulse · ЧГУ</b>\n\n"
-        "Пишите, отправляйте <b>голосовые</b> или <b>фото поломки</b> прямо сюда:\n"
-        "• <b>Спросите про обстановку:</b> <i>«Что и где сейчас не так?»</i>, <i>«Что на Дудаева?»</i>\n"
-        "• <b>Сообщите о сбое текстом, голосом 🎤 или фото 📸</b> — я скрою ПДн, передам в службу и "
-        "<b>сам пришлю вам уведомление</b>, когда службу назначат на ремонт и когда всё починят.\n"
-        "• <b>Откройте Mini App</b> кнопкой ниже — там быстрая подача сбоя и кнопка «У меня тоже (+1)»."
+        "Пишите, отправляйте <b>голосовые 🎤</b> или <b>фото поломки 📸</b> прямо в чат:\n"
+        "• Спросите про обстановку: <i>«Что и где сейчас не так?»</i>\n"
+        "• Сообщите о проблеме — я скрою ПДн, передам службе и сам пришлю уведомление, когда её возьмут в работу и починят.\n\n"
+        "Все команды доступны в меню <b>«≡»</b> слева от поля ввода."
     )
     await message.answer(text, parse_mode="HTML", reply_markup=_main_keyboard())
+
+
+@router.message(Command("menu"))
+async def cmd_menu(message: Message) -> None:
+    await message.answer(
+        "<b>Меню UniPulse · ЧГУ</b>\nОткройте Mini App, сайт или выберите команду в панели <b>«≡»</b>:",
+        parse_mode="HTML",
+        reply_markup=_main_keyboard(),
+    )
 
 
 @router.message(Command("ask"))
@@ -214,7 +232,7 @@ async def cmd_ask(message: Message) -> None:
     wait_msg = await message.answer("🤖 ИИ-поддержка проверяет данные...")
     try:
         data = await _call_support_ai(uid, raw, uname, uhandle)
-        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
+        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML")
     except Exception as exc:
         await wait_msg.edit_text(f"⚠️ Не удалось получить ответ ИИ: {exc}")
 
@@ -230,7 +248,7 @@ async def cmd_appeal(message: Message) -> None:
     uhandle = message.from_user.username if message.from_user else None
     try:
         data = await _submit_forced_appeal(raw, uid, uhandle, uname)
-        await message.answer(_format_forced_intake_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
+        await message.answer(_format_forced_intake_reply(data), parse_mode="HTML")
     except Exception as exc:
         await message.answer(f"⚠️ Ошибка обработки обращения: {exc}")
 
@@ -238,7 +256,7 @@ async def cmd_appeal(message: Message) -> None:
 @router.message(Command("status"))
 async def cmd_status(message: Message) -> None:
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
             resp = await client.get(f"{API_INTERNAL_URL}/api/analysis")
             resp.raise_for_status()
             data = resp.json()
@@ -254,7 +272,7 @@ async def cmd_status(message: Message) -> None:
             f"🛡️ ПДн скрыто: <b>{s['pii_total_redacted']}</b>\n\n"
             f"<b>Верхние очаги:</b>\n{top_lines}"
         )
-        await message.answer(reply, parse_mode="HTML", reply_markup=_main_keyboard())
+        await message.answer(reply, parse_mode="HTML")
     except Exception as exc:
         await message.answer(f"⚠️ Сервер UniPulse временно недоступен: {exc}")
 
@@ -310,7 +328,7 @@ async def cb_ask_overview(callback: CallbackQuery) -> None:
             "Кратко и по делу расскажи, что и где сейчас не так в университете: 4 главные проблемы, корпуса и службы.",
             uname,
         )
-        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
+        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML")
     except Exception as exc:
         await wait_msg.edit_text(f"⚠️ Ошибка ИИ-поддержки: {exc}")
 
@@ -331,7 +349,6 @@ async def cb_demo_appeal(callback: CallbackQuery) -> None:
         await callback.message.answer(
             _format_forced_intake_reply(data),
             parse_mode="HTML",
-            reply_markup=_main_keyboard(),
         )
     except Exception as exc:
         await callback.message.answer(f"⚠️ Ошибка связи с сервером UniPulse: {exc}")
@@ -415,7 +432,7 @@ async def handle_voice_message(message: Message, bot: Bot) -> None:
             f"🎤 <b>Распознано из голоса:</b> «{html.escape(transcript)}»\n\n"
             + _format_forced_intake_reply(data)
         )
-        await wait_msg.edit_text(reply, parse_mode="HTML", reply_markup=_main_keyboard())
+        await wait_msg.edit_text(reply, parse_mode="HTML")
     except Exception as exc:
         await wait_msg.edit_text(f"⚠️ Не удалось обработать голосовое: {exc}")
 
@@ -458,7 +475,7 @@ async def handle_photo_message(message: Message, bot: Bot) -> None:
             f"{vision_bit}"
             + _format_forced_intake_reply(data)
         )
-        await wait_msg.edit_text(reply, parse_mode="HTML", reply_markup=_main_keyboard())
+        await wait_msg.edit_text(reply, parse_mode="HTML")
     except Exception as exc:
         await wait_msg.edit_text(f"⚠️ Не удалось принять фото: {exc}")
 
@@ -475,7 +492,7 @@ async def handle_free_text(message: Message) -> None:
     wait_msg = await message.answer("🤖 ...")
     try:
         data = await _call_support_ai(uid, text, uname, uhandle)
-        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML", reply_markup=_main_keyboard())
+        await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML")
     except Exception as exc:
         await wait_msg.edit_text(f"⚠️ Не удалось связаться с ИИ-поддержкой: {exc}")
 
@@ -560,14 +577,9 @@ async def main() -> None:
         bot = Bot(token=token)
         poller: asyncio.Task[None] | None = None
         try:
-            if PUBLIC_APP_URL.startswith("https://"):
-                await bot.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(
-                        text="UniPulse",
-                        web_app=WebAppInfo(url=_miniapp_url("/miniapp")),
-                    )
-                )
-                logger.info("Set Telegram WebApp Menu Button -> %s", _miniapp_url("/miniapp"))
+            await bot.set_my_commands(BOT_COMMANDS)
+            await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+            logger.info("Set Student Bot native commands menu (%d commands)", len(BOT_COMMANDS))
             poller = asyncio.create_task(_poll_student_notifications(bot))
             await dp.start_polling(bot)
             break

@@ -21,11 +21,12 @@ import httpx
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BotCommand,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    MenuButtonWebApp,
+    MenuButtonCommands,
     Message,
     WebAppInfo,
 )
@@ -122,6 +123,18 @@ def _compute_eta_clock(hours: int) -> str:
     if rem:
         target = target + timedelta(minutes=(5 - rem))
     return target.strftime("%H:%M")
+
+
+ADMIN_BOT_COMMANDS = [
+    BotCommand(command="start", description="Админ-бот UniPulse · ЧГУ"),
+    BotCommand(command="menu", description="Открыть Админ Mini App и меню"),
+    BotCommand(command="list", description="Актуальные проблемы (ТОП-6)"),
+    BotCommand(command="active", description="Проблемы в работе (Решается)"),
+    BotCommand(command="resolved", description="Решённые проблемы"),
+    BotCommand(command="chat", description="Последние сообщения чатов"),
+    BotCommand(command="dm", description="Личное сообщение (111 ↔ 222)"),
+    BotCommand(command="logout", description="Выйти / сменить аккаунт"),
+]
 
 
 def _main_menu_keyboard() -> InlineKeyboardMarkup:
@@ -352,7 +365,18 @@ async def _send_chat_history(target: Message, chat_id: int) -> None:
         )
     else:
         lines.append("\n<i>Чтобы отвечать прямо из Telegram, отправьте пароль своего кабинета.</i>")
-    await target.answer("\n".join(lines), parse_mode="HTML", reply_markup=_main_menu_keyboard())
+    await target.answer("\n".join(lines), parse_mode="HTML")
+
+
+@router.message(Command("menu"))
+async def cmd_menu(message: Message) -> None:
+    if message.chat:
+        _register_chat(message.chat.id)
+    await message.answer(
+        "<b>Меню Админ-бота UniPulse</b>\nОткройте Админ Mini App или выберите команду в панели <b>«≡»</b>:",
+        parse_mode="HTML",
+        reply_markup=_main_menu_keyboard(),
+    )
 
 
 @router.message(Command("list"))
@@ -763,14 +787,9 @@ async def main() -> None:
         try:
             me = await bot.get_me()
             logger.info("Admin Bot connected: @%s (%s)", me.username, me.full_name)
-            if PUBLIC_APP_URL.startswith("https://"):
-                await bot.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(
-                        text="Админ-панель",
-                        web_app=WebAppInfo(url=_admin_miniapp_url()),
-                    )
-                )
-                logger.info("Set Admin Bot WebApp Menu Button -> %s", _admin_miniapp_url())
+            await bot.set_my_commands(ADMIN_BOT_COMMANDS)
+            await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+            logger.info("Set Admin Bot native commands menu (%d commands)", len(ADMIN_BOT_COMMANDS))
             poller = asyncio.create_task(_poll_live_complaints(bot))
             await dp.start_polling(bot)
             break
