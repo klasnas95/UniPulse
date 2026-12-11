@@ -44,6 +44,7 @@ export const ReportIncidentModal: React.FC<Props> = ({
     incidentTitle: string | null;
     incidentCount: number;
     causalLink: string;
+    statusNotice: string;
   } | null>(null);
 
   useEffect(() => {
@@ -74,6 +75,7 @@ export const ReportIncidentModal: React.FC<Props> = ({
         incidentTitle: inc ? inc.title : null,
         incidentCount: inc ? inc.appeals_count : 1,
         causalLink: inc?.evidence?.causal_link_ru || '',
+        statusNotice: out.status_notice || '',
       });
       setText('');
       setBuilding('');
@@ -199,6 +201,11 @@ export const ReportIncidentModal: React.FC<Props> = ({
               )}
             </div>
             <p className="text-ink-700">{result.maskedText}</p>
+            {result.statusNotice && (
+              <div className="rounded-md border border-paper-200 bg-white px-2.5 py-2 text-xs font-medium text-ink-950">
+                {result.statusNotice}
+              </div>
+            )}
             {result.incidentId ? (
               <div className="pt-1">
                 <div className="font-medium text-signal-600">

@@ -4,12 +4,12 @@ import { api } from '../api';
 import type { EvaluationReport } from '../types';
 
 export const EvalLabTab: React.FC = () => {
-  const [dataset, setDataset] = useState<'holdout' | 'demo'>('holdout');
+  const [dataset, setDataset] = useState<'new_100' | 'all'>('new_100');
   const [report, setReport] = useState<EvaluationReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const runEval = async (target: 'holdout' | 'demo') => {
+  const runEval = async (target: 'new_100' | 'all') => {
     setDataset(target);
     setLoading(true);
     setError(null);
@@ -40,37 +40,37 @@ export const EvalLabTab: React.FC = () => {
             <button
               type="button"
               disabled={loading}
-              onClick={() => runEval('holdout')}
+              onClick={() => runEval('new_100')}
               className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                dataset === 'holdout'
+                dataset === 'new_100'
                   ? 'bg-ink-900 text-white'
                   : 'border border-paper-200 bg-white text-ink-900 hover:bg-paper-50'
               }`}
             >
-              {loading && dataset === 'holdout' ? (
+              {loading && dataset === 'new_100' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Play className="h-3.5 w-3.5" />
               )}
-              Holdout (150 новых)
+              100 новых
             </button>
 
             <button
               type="button"
               disabled={loading}
-              onClick={() => runEval('demo')}
+              onClick={() => runEval('all')}
               className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                dataset === 'demo'
+                dataset === 'all'
                   ? 'bg-ink-900 text-white'
                   : 'border border-paper-200 bg-white text-ink-900 hover:bg-paper-50'
               }`}
             >
-              {loading && dataset === 'demo' ? (
+              {loading && dataset === 'all' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Play className="h-3.5 w-3.5" />
               )}
-              Demo (345)
+              Все (495)
             </button>
           </div>
         </div>
@@ -83,7 +83,7 @@ export const EvalLabTab: React.FC = () => {
 
         {!report && !loading && (
           <div className="mt-4 rounded-lg border border-paper-200 bg-paper-50 p-6 text-center text-sm text-ink-500">
-            Нажмите «Holdout (150 новых)», чтобы измерить качество на незнакомых обращениях.
+            Нажмите «100 новых» для проверки на незнакомых обращениях или «Все (495)» для полного прогона.
           </div>
         )}
       </div>
@@ -117,7 +117,7 @@ export const EvalLabTab: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-ink-900 px-5 py-4 text-white">
             <div>
               <div className="font-mono text-[11px] text-white/55">
-                {report.total_samples} обращений · {report.embedding_model}
+                {report.dataset_name} · {report.total_samples} обращений · {report.embedding_model}
               </div>
               <div className="mt-0.5 font-display text-lg font-bold">
                 {report.processing_seconds} с вместо ~{report.manual_estimate_minutes} мин вручную

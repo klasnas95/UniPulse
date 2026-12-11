@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import re
@@ -12,6 +13,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
+from .clusterer import IncidentClusterer
 from .config import LLMProviderType, LLMSettings
 from .models import (
     AnalysisResult,
@@ -21,6 +23,7 @@ from .models import (
     ClusterEvidence,
     Department,
     IncidentCard,
+    ProblemTribunal,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,6 +52,11 @@ def _normalize_base_url(url: str) -> str:
     if not clean.endswith("/v1"):
         clean = clean + "/v1"
     return clean
+
+
+def _is_local_url(url: str) -> bool:
+    low = (url or "").lower()
+    return any(host in low for host in ("127.0.0.1", "localhost", "::1"))
 
 
 def _extract_chat_content(resp: httpx.Response) -> str:
@@ -113,6 +121,7 @@ def build_extractive_card(
     category: str,
     dept_obj: Department | None,
     mode_label: str = "extractive_fallback",
+    sub_sim: Any = None,
 ) -> IncidentCard:
     """Детерминированный 100% фактологический генератор карточки (без LLM, 0 галлюцинаций)."""
     severity, priority = _compute_severity_and_priority(appeals, scope, evidence)
@@ -170,9 +179,11 @@ def build_extractive_card(
         )
 
     next_step = f"Передать на проверку в «{department}»"
-    conf = round(
-        min(0.98, max(0.52, evidence.avg_semantic_similarity * 0.72 + min(0.25, len(appeals) * 0.015))),
-        3,
+    tribunal, conf = IncidentClusterer.build_tribunal(
+        appeals=appeals,
+        sub_sim=sub_sim,
+        scope=scope,  # type: ignore[arg-type]
+        evidence=evidence,
     )
 
     return IncidentCard(
@@ -197,6 +208,7 @@ def build_extractive_card(
         cited_ids=sample_ids,
         appeals_count=len(appeals),
         evidence=evidence,
+        tribunal=tribunal,
         generation_mode=mode_label,
         hallucination_check_passed=True,
         pii_redacted_in_cluster=sum(a.pii_count for a in appeals),
@@ -209,9 +221,52 @@ class LLMService:
     def __init__(self, settings: LLMSettings) -> None:
         self.settings = settings
         self._embedded_llm: Any = None
+        self._strata_probe_ts: float = 0.0
+        self._strata_probe_ok: bool = False
+        self._strata_loaded_model: str = ""
 
     def update_settings(self, settings: LLMSettings) -> None:
         self.settings = settings
+        self._strata_probe_ts = 0.0
+        self._strata_probe_ok = False
+        self._strata_loaded_model = ""
+
+    def _probe_strata_ready(self) -> tuple[bool, str]:
+        """Быстро проверяет, запущена ли локальная Strata и включена ли в ней модель (кэш 15 с)."""
+        now = time.monotonic()
+        if self._strata_probe_ts and (now - self._strata_probe_ts) < 15.0:
+            return self._strata_probe_ok, self._strata_loaded_model
+
+        base_url, api_key, model = self._resolve_endpoint("strata_local")
+        if not base_url:
+            self._strata_probe_ts = now
+            self._strata_probe_ok = False
+            self._strata_loaded_model = ""
+            return False, ""
+
+        headers = {"User-Agent": "UniPulse/1.0"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        try:
+            with httpx.Client(timeout=2.0, trust_env=not _is_local_url(base_url)) as client:
+                resp = client.get(f"{base_url}/models", headers=headers)
+                if resp.status_code == 200:
+                    raw_models = [m for m in resp.json().get("data", []) if isinstance(m, dict)]
+                    ids = [str(m.get("id", "")).strip() for m in raw_models if m.get("id")]
+                    if ids:
+                        chosen = model if model in ids else ids[0]
+                        self._strata_probe_ts = now
+                        self._strata_probe_ok = True
+                        self._strata_loaded_model = chosen
+                        return True, chosen
+        except Exception as exc:
+            logger.info("Local Strata unavailable (%s), falling back to next provider.", exc)
+
+        self._strata_probe_ts = now
+        self._strata_probe_ok = False
+        self._strata_loaded_model = ""
+        return False, ""
 
     def test_connection(self, provider: LLMProviderType | None = None) -> dict[str, Any]:
         """Проверяет соединение и возвращает список доступных онлайн-моделей + задержку."""
@@ -253,8 +308,11 @@ class LLMService:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
+        if target == "strata_local":
+            self._strata_probe_ts = 0.0
+
         try:
-            with httpx.Client(timeout=12.0, trust_env=True) as client:
+            with httpx.Client(timeout=12.0, trust_env=not _is_local_url(base_url)) as client:
                 resp = client.get(f"{base_url}/models", headers=headers)
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 if resp.status_code == 200:
@@ -311,6 +369,7 @@ class LLMService:
         department: str,
         category: str,
         dept_obj: Department | None,
+        sub_sim: Any = None,
     ) -> IncidentCard:
         """Генерирует карточку проблемы выбранным провайдером с авто-резервом и проверкой ID."""
         base_card = build_extractive_card(
@@ -322,6 +381,7 @@ class LLMService:
             category=category,
             dept_obj=dept_obj,
             mode_label="extractive_fallback",
+            sub_sim=sub_sim,
         )
 
         order = self._provider_fallback_order()
@@ -368,12 +428,25 @@ class LLMService:
         valid_inc_ids = {c.incident_id for c in result.incidents}
 
         # Строим компактный фактологический контекст
+        status_ru_map = {
+            "new": "на проверке",
+            "confirmed": "подтверждена",
+            "routed": "передана в службу",
+            "in_progress": "РЕШАЕТСЯ СЕЙЧАС",
+            "resolved": "РЕШЕНА",
+            "rejected": "отклонена",
+        }
         inc_lines = []
         for c in result.incidents[:25]:
             loc = ", ".join(x for x in (c.building, f"ауд. {c.room}" if c.room else None) if x) or "весь вуз / не указана"
+            st_lbl = status_ru_map.get(c.status, c.status)
+            if c.status == "in_progress" and c.resolution_eta:
+                st_lbl += f" (ориентир: {c.resolution_eta})"
+            if c.public_status_message:
+                st_lbl += f" — {c.public_status_message}"
             inc_lines.append(
                 f"- [{c.incident_id}] ({c.severity}, {c.appeals_count} обращ., {c.scope}) "
-                f"{c.title} | Служба: {c.department} | Локация: {loc} | Даты: {c.date_first}–{c.date_last} | Статус: {c.status}"
+                f"{c.title} | Служба: {c.department} | Локация: {loc} | Даты: {c.date_first}–{c.date_last} | Статус: {st_lbl}"
             )
 
         b_lines = [
@@ -446,11 +519,30 @@ class LLMService:
         t0 = time.perf_counter()
         valid_inc_ids = {c.incident_id for c in result.incidents}
 
+        status_ru_map = {
+            "new": "на проверке",
+            "confirmed": "подтверждена",
+            "routed": "передана",
+            "in_progress": "РЕШАЕТСЯ СЕЙЧАС",
+            "resolved": "РЕШЕНА",
+            "rejected": "отклонена",
+        }
         inc_lines = []
-        for c in result.incidents[:16]:
+        # Включаем в сводку все активные «в работе» инциденты первыми + топ-16
+        prioritized = sorted(
+            result.incidents,
+            key=lambda x: (1 if x.status == "in_progress" else 0, x.priority_score, x.appeals_count),
+            reverse=True,
+        )[:18]
+        for c in prioritized:
             loc = ", ".join(x for x in (c.building, f"ауд. {c.room}" if c.room else None) if x) or "весь вуз"
+            st_lbl = status_ru_map.get(c.status, c.status)
+            if c.status == "in_progress" and c.resolution_eta:
+                st_lbl += f", ориентир: {c.resolution_eta}"
+            if c.public_status_message:
+                st_lbl += f" ({c.public_status_message})"
             inc_lines.append(
-                f"- [{c.incident_id}] ({c.severity}, {c.appeals_count} обр.) {c.title} | {c.department} | {loc}"
+                f"- [{c.incident_id}] ({c.severity}, {c.appeals_count} обр., статус: {st_lbl}) {c.title} | {c.department} | {loc}"
             )
         b_lines = [
             f"- {b.building}: {b.appeals_count} обр., {b.incidents_count} пробл."
@@ -467,7 +559,8 @@ class LLMService:
             "Определи намерение пользователя (intent) и дай живой, краткий, полезный ответ на русском:\n"
             '1. "chat" — приветствие ("привет", "салам", "здравствуйте"), благодарность, вопрос о боте или вопрос о текущей ситуации в вузе ("что и где не так?", "что во 2 корпусе?"). Для вопросов отвечай ТОЛЬКО по сводке ниже с указанием [INC-xx].\n'
             '2. "clarify" — пользователь написал слишком расплывчато ("помогите", "сломалось", "проблема") без описания, что именно и где случилось. Вежливо уточни что случилось и в каком корпусе/аудитории.\n'
-            '3. "incident_report" — ТОЛЬКО если пользователь реально сообщает о конкретной поломке, сбое или жалобе в университете (например: не работает интернет/сайт, холодно в аудитории, не работает проектор/турникет/свет/вода). В reply кратко подтверди, что фиксируешь сигнал и передаёшь нужной службе (если в сводке уже есть похожий очаг — упомяни его [INC-xx]).\n\n'
+            '3. "incident_report" — ТОЛЬКО если пользователь реально сообщает о конкретной поломке, сбое или жалобе в университете (например: не работает интернет/сайт, холодно в аудитории, не работает проектор/турникет/свет/вода). '
+            "ВАЖНО: если похожий очаг в сводке уже имеет статус РЕШАЕТСЯ СЕЙЧАС — обязательно сразу напиши пользователю, что служба уже знает и устраняет проблему, и укажи ориентир восстановления!\n\n"
             f"ТЕКУЩАЯ СВОДКА ({result.summary.total_appeals} обр., {result.summary.total_incidents} пробл., скрыто ПДн: {result.summary.pii_total_redacted}):\n"
             + "\n".join(b_lines)
             + "\nПРОБЛЕМЫ:\n"
@@ -526,7 +619,8 @@ class LLMService:
 
     @staticmethod
     def _is_smalltalk_or_greeting(text: str) -> bool:
-        low = re.sub(r"[^\wа-яё\s]", " ", text.lower()).strip()
+        collapsed = re.sub(r"([а-яёa-z])\1{2,}", r"\1", text.lower())
+        low = re.sub(r"[^\wа-яё\s]", " ", collapsed).strip()
         words = low.split()
         if not words:
             return True
@@ -712,6 +806,134 @@ class LLMService:
         }
 
     @staticmethod
+    def _clean_llm_text(raw: str | None) -> str:
+        if not raw:
+            return ""
+        cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+        cleaned = re.sub(r"^```(?:json|markdown)?\s*", "", cleaned).strip()
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+        return cleaned
+
+    def run_problem_tribunal(
+        self,
+        card: IncidentCard,
+        appeals: list[AppealRecord],
+        sub_sim: Any = None,
+    ) -> tuple[ProblemTribunal, float]:
+        """«Суд над проблемой»: 3 независимые роли (Обвинитель / Защитник / Судья) через активную LLM."""
+        algo_tribunal, algo_conf = IncidentClusterer.build_tribunal(
+            appeals, sub_sim, card.scope, card.evidence
+        )
+        if len(appeals) < 2:
+            return algo_tribunal, algo_conf
+
+        disputed_set = set(algo_tribunal.disputed_appeal_ids)
+        core_ids = {a.id for a in appeals[:15]}
+        picked_appeals = [a for a in appeals if a.id in disputed_set or a.id in core_ids][:18]
+        lines = [
+            f"- [{a.id}] ({a.date} | корп.: {a.entities.building or 'не указ.'} | "
+            f"ауд.: {a.entities.room or 'не указ.'} | отд.: {a.department}) {a.text_masked[:145]}"
+            for a in picked_appeals
+        ]
+        dossier = "\n".join(lines)
+
+        sys_pros = (
+            "Ты Обвинитель в «Суде над проблемой» UniPulse. "
+            "Докажи по фактам и [ID], что обращения вызваны одной общей причиной. 2-3 предложения на русском."
+        )
+        usr_pros = (
+            f"КАРТОЧКА [{card.incident_id}]: {card.title} ({len(appeals)} обращ., масштаб: {card.scope})\n"
+            f"ОБРАЩЕНИЯ:\n{dossier}\n\n"
+            "Приведи конкретные аргументы ЗА то, что это единый инцидент с общей причиной."
+        )
+
+        sys_def = (
+            "Ты Защитник-скептик в «Суде над проблемой» UniPulse. "
+            "Ищи опровержения: разные кабинеты, разрыв дат, случайные совпадения или выбивающиеся [ID]. 2-3 предложения."
+        )
+        usr_def = (
+            f"КАРТОЧКА [{card.incident_id}]: {card.title} ({len(appeals)} обращ., масштаб: {card.scope})\n"
+            f"ОБРАЩЕНИЯ:\n{dossier}\n\n"
+            "Попытайся опровергнуть группировку: укажи слабые места и конкретные спорные [ID], "
+            "либо честно признай отсутствие противоречий."
+        )
+
+        valid_ids = {a.id for a in appeals}
+        for provider in self._provider_fallback_order():
+            if provider == "extractive_fallback":
+                break
+            try:
+                if provider in {"cloud_api", "strata_local"}:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        f_pros = pool.submit(self._chat_complete, provider, sys_pros, usr_pros, 350)
+                        f_def = pool.submit(self._chat_complete, provider, sys_def, usr_def, 350)
+                        raw_pros = f_pros.result()
+                        raw_def = f_def.result()
+                else:
+                    raw_pros = self._chat_complete(provider, sys_pros, usr_pros, max_tokens=350)
+                    raw_def = self._chat_complete(provider, sys_def, usr_def, max_tokens=350)
+
+                pros_txt = self._clean_llm_text(raw_pros)
+                def_txt = self._clean_llm_text(raw_def)
+                if not pros_txt or not def_txt:
+                    continue
+
+                sys_jdg = (
+                    "Ты Судья UniPulse. Взвесь аргументы Обвинителя и Защитника "
+                    "и верни итоговый вердикт строго валидным JSON без markdown."
+                )
+                usr_jdg = (
+                    f"КАРТОЧКА [{card.incident_id}]: {card.title} ({len(appeals)} обращ.)\n"
+                    f"ОБРАЩЕНИЯ:\n{dossier}\n\n"
+                    f"ОБВИНИТЕЛЬ:\n{pros_txt}\n\nЗАЩИТНИК:\n{def_txt}\n\n"
+                    'Верни строго JSON: {"verdict": "confirmed|partial|needs_review", '
+                    '"judge_ru": "2-3 предложения с решением и рекомендацией специалисту", '
+                    '"confidence": 0.82, "disputed_appeal_ids": ["UP-..."]}'
+                )
+                raw_jdg = self._chat_complete(provider, sys_jdg, usr_jdg, max_tokens=420)
+                cleaned_jdg = self._clean_llm_text(raw_jdg)
+                m = re.search(r"\{.*\}", cleaned_jdg, flags=re.DOTALL)
+                if not m:
+                    continue
+                parsed = json.loads(m.group(0))
+                verdict = str(parsed.get("verdict", "partial")).strip()
+                if verdict not in {"confirmed", "partial", "needs_review"}:
+                    verdict = "partial"
+                judge_txt = str(parsed.get("judge_ru", "")).strip()
+                if not judge_txt:
+                    continue
+
+                raw_disputed = parsed.get("disputed_appeal_ids", [])
+                disputed = (
+                    [str(x).strip() for x in raw_disputed if str(x).strip() in valid_ids][:4]
+                    if isinstance(raw_disputed, list)
+                    else []
+                )
+                try:
+                    conf_val = float(parsed.get("confidence", algo_conf))
+                except (TypeError, ValueError):
+                    conf_val = algo_conf
+                conf_val = round(min(0.98, max(0.35, conf_val)), 3)
+
+                return (
+                    ProblemTribunal(
+                        verdict=verdict,  # type: ignore[arg-type]
+                        prosecutor_ru=pros_txt,
+                        defender_ru=def_txt,
+                        judge_ru=judge_txt,
+                        disputed_appeal_ids=disputed,
+                        source=f"3-agents:{provider}:{self._active_model_name(provider)}",
+                    ),
+                    conf_val,
+                )
+            except Exception as exc:
+                logger.warning("Problem tribunal failed on %s for %s: %s", provider, card.incident_id, exc)
+                if not self.settings.auto_fallback:
+                    break
+
+        return algo_tribunal, algo_conf
+
+    @staticmethod
     def _local_analyst_answer(question: str, result: AnalysisResult) -> tuple[str, list[str]]:
         q_low = question.lower()
         q_tokens = [t for t in re.findall(r"[а-яёa-z0-9]{3,}", q_low) if t not in {"какие", "что", "где", "как", "самые", "проблемы", "сегодня", "покажи", "расскажи"}]
@@ -739,8 +961,14 @@ class LLMService:
         ]
         for c in picked:
             loc = ", ".join(x for x in (c.building, f"ауд. {c.room}" if c.room else None) if x) or "весь вуз"
+            st_extra = ""
+            if c.status == "in_progress":
+                eta = f", ориентир — {c.resolution_eta}" if c.resolution_eta else ""
+                st_extra = f" [РЕШАЕТСЯ{eta}]"
+            elif c.status == "resolved":
+                st_extra = " [РЕШЕНА]"
             lines.append(
-                f"• [{c.incident_id}] {c.title} — {c.appeals_count} обращ. ({loc}) → {c.department}."
+                f"• [{c.incident_id}] {c.title} — {c.appeals_count} обращ. ({loc}) → {c.department}{st_extra}."
             )
         lines.append("Примечание: ответ сформирован автономно по данным карточек (LLM отключена или недоступна).")
         return "\n".join(lines), [c.incident_id for c in picked]
@@ -761,7 +989,7 @@ class LLMService:
         if provider == "cloud_api":
             return self.settings.cloud_api_model
         if provider == "strata_local":
-            return self.settings.strata_api_model
+            return self._strata_loaded_model or self.settings.strata_api_model
         if provider == "embedded_local":
             return "gguf"
         return "local"
@@ -819,6 +1047,12 @@ class LLMService:
             return None
         if provider == "cloud_api" and not api_key:
             return None
+        if provider == "strata_local":
+            ready, loaded_model = self._probe_strata_ready()
+            if not ready:
+                return None
+            if loaded_model:
+                model = loaded_model
 
         headers = {"Content-Type": "application/json", "User-Agent": "UniPulse/1.0"}
         if api_key:
@@ -831,39 +1065,50 @@ class LLMService:
             "stream": True,
             "messages": messages,
         }
-        timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
-        with httpx.Client(timeout=timeout, trust_env=True) as client:
-            with client.stream(
-                "POST", f"{base_url}/chat/completions", headers=headers, json=body
-            ) as resp:
-                resp.raise_for_status()
-                ctype = (resp.headers.get("content-type") or "").lower()
-                if "application/json" in ctype and "text/event-stream" not in ctype:
-                    raw_bytes = resp.read()
-                    data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
-                    return str(data["choices"][0]["message"]["content"])
+        timeout = (
+            httpx.Timeout(connect=3.0, read=50.0, write=10.0, pool=5.0)
+            if provider == "strata_local"
+            else httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
+        )
+        try:
+            with httpx.Client(timeout=timeout, trust_env=not _is_local_url(base_url)) as client:
+                with client.stream(
+                    "POST", f"{base_url}/chat/completions", headers=headers, json=body
+                ) as resp:
+                    resp.raise_for_status()
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if "application/json" in ctype and "text/event-stream" not in ctype:
+                        raw_bytes = resp.read()
+                        data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                        return str(data["choices"][0]["message"]["content"])
 
-                chunks: list[str] = []
-                for line in resp.iter_lines():
-                    line = line.strip()
-                    if not line.startswith("data:"):
-                        continue
-                    payload_str = line[5:].strip()
-                    if not payload_str or payload_str == "[DONE]":
-                        continue
-                    try:
-                        obj = json.loads(payload_str)
-                        choice = obj.get("choices", [{}])[0]
-                        delta_txt = choice.get("delta", {}).get("content")
-                        if delta_txt:
-                            chunks.append(delta_txt)
-                        else:
-                            msg_txt = choice.get("message", {}).get("content")
-                            if msg_txt:
-                                chunks.append(msg_txt)
-                    except Exception:
-                        continue
-                return "".join(chunks)
+                    chunks: list[str] = []
+                    for line in resp.iter_lines():
+                        line = line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        payload_str = line[5:].strip()
+                        if not payload_str or payload_str == "[DONE]":
+                            continue
+                        try:
+                            obj = json.loads(payload_str)
+                            choice = obj.get("choices", [{}])[0]
+                            delta_txt = choice.get("delta", {}).get("content")
+                            if delta_txt:
+                                chunks.append(delta_txt)
+                            else:
+                                msg_txt = choice.get("message", {}).get("content")
+                                if msg_txt:
+                                    chunks.append(msg_txt)
+                        except Exception:
+                            continue
+                    return "".join(chunks)
+        except Exception:
+            if provider == "strata_local":
+                self._strata_probe_ts = time.monotonic()
+                self._strata_probe_ok = False
+                self._strata_loaded_model = ""
+            raise
 
     @staticmethod
     def _build_card_prompts(

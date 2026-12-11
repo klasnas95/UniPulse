@@ -1,4 +1,7 @@
 import type {
+  AdminAccount,
+  AdminChatMessage,
+  AdminId,
   AnalysisResult,
   AnalystChatMessage,
   AnalystChatResponse,
@@ -28,7 +31,9 @@ export const api = {
   getAnalysis: () => jsonRequest<AnalysisResult>('/api/analysis'),
 
   getPulseVersion: () =>
-    jsonRequest<{ version: string; total_appeals: number }>('/api/pulse-version'),
+    jsonRequest<{ version: string; total_appeals: number; admin_chat_revision?: number }>(
+      '/api/pulse-version',
+    ),
 
   analyzePreset: (preset: 'chgu_v2' | 'demo' | 'holdout' | 'holdout_cp1251', useLlm: boolean) =>
     jsonRequest<AnalysisResult>(`/api/analyze/preset/${preset}?use_llm=${useLlm}`, {
@@ -50,6 +55,7 @@ export const api = {
     jsonRequest<{
       appeal: AnalysisResult['appeals'][number];
       matched_incident: IncidentCard | null;
+      status_notice?: string;
       created_new_incident: boolean;
       match_score: number;
     }>('/api/appeals/live', {
@@ -65,7 +71,14 @@ export const api = {
 
   updateIncident: (
     incidentId: string,
-    body: { status?: IncidentCard['status']; department?: string; operator_note?: string },
+    body: {
+      status?: IncidentCard['status'];
+      department?: string;
+      operator_note?: string;
+      resolution_eta?: string;
+      public_status_message?: string;
+      updated_by?: string;
+    },
   ) =>
     jsonRequest<IncidentCard>(`/api/incidents/${encodeURIComponent(incidentId)}`, {
       method: 'PATCH',
@@ -75,6 +88,11 @@ export const api = {
 
   enrichIncident: (incidentId: string) =>
     jsonRequest<IncidentCard>(`/api/incidents/${encodeURIComponent(incidentId)}/enrich`, {
+      method: 'POST',
+    }),
+
+  runIncidentTribunal: (incidentId: string) =>
+    jsonRequest<IncidentCard>(`/api/incidents/${encodeURIComponent(incidentId)}/tribunal`, {
       method: 'POST',
     }),
 
@@ -157,8 +175,37 @@ export const api = {
       models?: string[];
     }>(`/api/settings/test?provider=${encodeURIComponent(provider)}`, { method: 'POST' }),
 
-  runEvaluation: (dataset: 'holdout' | 'demo') =>
+  runEvaluation: (dataset: 'new_100' | 'all' | 'holdout' | 'demo') =>
     jsonRequest<EvaluationReport>(`/api/evaluate?dataset=${dataset}`, {
       method: 'POST',
+    }),
+
+  adminLogin: (password: string) =>
+    jsonRequest<{ ok: boolean } & AdminAccount>('/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    }),
+
+  getAdminChat: (limit = 100) =>
+    jsonRequest<{ messages: AdminChatMessage[]; revision: number; count: number }>(
+      `/api/admin/chat?limit=${limit}`,
+    ),
+
+  postAdminChat: (
+    sender: AdminId,
+    text: string,
+    source: 'web' | 'admin_miniapp' | 'admin_bot' = 'web',
+    incidentId?: string | null,
+  ) =>
+    jsonRequest<AdminChatMessage>('/api/admin/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sender,
+        text,
+        source,
+        incident_id: incidentId || null,
+      }),
     }),
 };

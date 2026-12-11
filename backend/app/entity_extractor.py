@@ -2,10 +2,146 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 from functools import lru_cache
 
 from .models import ExtractedEntities
+
+# Короткие/частые опечатки и разговорные формы (для слоя сопоставления; исходный текст не меняется)
+TYPO_EXACT_ALIASES: dict[str, str] = {
+    "интренет": "интернет",
+    "интерент": "интернет",
+    "интернт": "интернет",
+    "инет": "интернет",
+    "инета": "интернет",
+    "инету": "интернет",
+    "вайфай": "wi-fi",
+    "вифи": "wi-fi",
+    "укомплекс": "юкомплекс",
+    "ucompleks": "ucomplex",
+    "грузица": "грузится",
+    "камп": "компьютер",
+    "кампы": "компьютеры",
+    "комп": "компьютер",
+    "компы": "компьютеры",
+    "компов": "компьютеров",
+    "проэктор": "проектор",
+    "праектор": "проектор",
+    "проетор": "проектор",
+    "вады": "воды",
+    "вада": "вода",
+    "дудаево": "дудаева",
+    "дудавеа": "дудаева",
+    "яшена": "яшина",
+    "шерипава": "шерипова",
+    "лан": "лань",
+    "матпомош": "матпомощь",
+    "паставить": "поставить",
+    "агромная": "огромная",
+    "станцыи": "станции",
+    "станцыя": "станция",
+}
+
+# Канонический словарь доменных терминов ЧГУ для мягкой автокоррекции опечаток (длина >= 5)
+FUZZY_DOMAIN_VOCAB: tuple[str, ...] = (
+    "интернет", "интернета", "интернете", "юкомплекс", "ucomplex",
+    "проектор", "проектора", "компьютер", "компьютеры", "компьютеров",
+    "отопление", "отопления", "радиатор", "радиаторы", "батарея", "батареи", "холодно",
+    "протекает", "протечка", "потолок", "розетка", "розетки", "электричество", "освещение",
+    "стипендия", "стипендии", "стипендию", "матпомощь", "соцстипендия", "соцстипендию",
+    "справка", "справку", "справки", "военкомат", "военкомата", "академ", "перевод",
+    "расписание", "расписании", "расписания", "кабинет", "кабинете", "аудитория", "аудитории",
+    "корпус", "корпусе", "корпуса", "общежитие", "общежитии", "столовая", "столовой", "пищеблок",
+    "библиотека", "библиотеке", "учебник", "конференция", "конференцию", "конференции",
+    "семинар", "тезисы", "турникет", "турникеты", "пропуск", "терминал", "зарядка", "зарядные",
+    "станции", "телефонов", "предлагаю", "поставить", "прачечная", "стиралка", "вентиляция",
+    "вытяжка", "кулер", "дудаева", "бульвар", "шерипова", "яшина", "кишиевой", "киевская",
+)
+_FUZZY_VOCAB_SET = set(FUZZY_DOMAIN_VOCAB)
+_VOWEL_SWAP_FIRST = {
+    ("а", "о"), ("о", "а"), ("е", "и"), ("и", "е"), ("у", "ю"), ("ю", "у"),
+}
+_RE_ALPHA_TOKEN = re.compile(r"[а-яёa-z]+", re.IGNORECASE)
+
+
+def _levenshtein_le(a: str, b: str, limit: int) -> bool:
+    if abs(len(a) - len(b)) > limit:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        row_min = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            val = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            curr.append(val)
+            if val < row_min:
+                row_min = val
+        if row_min > limit:
+            return False
+        prev = curr
+    return prev[-1] <= limit
+
+
+@lru_cache(maxsize=8192)
+def _fuzzy_fix_token(low: str) -> str:
+    if low in TYPO_EXACT_ALIASES:
+        return TYPO_EXACT_ALIASES[low]
+    if len(low) < 5 or low in _FUZZY_VOCAB_SET:
+        return low
+    # Если слово уже является нормальной формой/формой в pymorphy3 — не трогаем (защита от ложных замен)
+    if _MORPH is not None and re.match(r"^[а-яё]+$", low):
+        try:
+            parses = _MORPH.parse(low)
+            if parses and parses[0].is_known:
+                return low
+        except Exception:
+            pass
+
+    max_dist = 1 if len(low) <= 6 else 2
+    best_cand = low
+    best_ratio = 0.0
+    for cand in FUZZY_DOMAIN_VOCAB:
+        if abs(len(low) - len(cand)) > max_dist:
+            continue
+        same_head = (
+            low[0] == cand[0]
+            or (low[0], cand[0]) in _VOWEL_SWAP_FIRST
+            or (len(low) >= 2 and len(cand) >= 2 and low[0] == cand[1] and low[1] == cand[0])
+        )
+        if not same_head:
+            continue
+        if not _levenshtein_le(low, cand, max_dist):
+            continue
+        ratio = difflib.SequenceMatcher(None, low, cand).ratio()
+        if ratio >= 0.80 and ratio > best_ratio:
+            best_ratio = ratio
+            best_cand = cand
+    return best_cand
+
+
+def normalize_text_for_matching(text: str) -> str:
+    """Мягко нормализует опечатки, растянутые буквы и форматы аудиторий для точной маршрутизации."""
+    if not text:
+        return ""
+    # 1. Схлопываем 3+ одинаковых буквы подряд («инетаааа» -> «инета», «приветтт» -> «привет»)
+    out = re.sub(r"([а-яёa-z])\1{2,}", r"\1", text, flags=re.IGNORECASE)
+    # 2. Разделяем слипшиеся «ауд3-21» / «каб.305» и приводим «3.21» / «3/21» / «в 3 21» к «3-21»
+    out = re.sub(r"(?i)\b(ауд|каб|кб)\.?\s*([1-9]-\d{2}[а-яa-z]?|\d{3}[а-яa-z]?)\b", r"\1 \2", out)
+    out = re.sub(
+        r"(?i)(\b(?:аудитори\w*|ауд\.?|кабинет\w*|каб\.?|комнат\w*|в|на)\s+)([1-9])[./](\d{2})(?=$|[\s,.)!?:;])",
+        r"\1\2-\3",
+        out,
+    )
+    out = re.sub(
+        r"(?i)(\b(?:аудитори\w*|ауд\.?|кабинет\w*|каб\.?|в)\s+)([1-9])\s+(\d{2})(?=(?:$|[\s,.)!?:;])(?!\s*(?:час|мин|сек|дн|мес|год|рубл|раз|курс|пар|этаж|корп)))",
+        r"\1\2-\3",
+        out,
+    )
+    # 3. Корректируем явные опечатки в доменных словах и адресах ЧГУ
+    out = _RE_ALPHA_TOKEN.sub(lambda m: _fuzzy_fix_token(m.group(0).lower()), out)
+    return out
 
 try:
     import pymorphy3
@@ -42,7 +178,7 @@ BUILDING_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
     (
         "Учебный корпус, б-р Дудаева, 17",
-        re.compile(r"(?i)(?:б[\-\s]?р\s+дудаева|бульвар\w*\s+дудаева|на\s+дудаева\b|корпус\w*\s+на\s+дудаева|\bдудаева\s*,?\s*17\b)"),
+        re.compile(r"(?i)(?:б[\-\s]?р\s+дудаева|бульвар\w*\s+дудаева|на\s+дудаева\b|корпус\w*\s+на\s+дудаева|\bдудаева\b)"),
     ),
     ("Главный корпус", re.compile(r"(?i)\b(?:главн\w*\s+корпус\w*|гук|гк)\b")),
     ("Общежитие №1", re.compile(r"(?i)\b(?:общежити\w*|общаг\w*)\s*(?:№|n|#)?\s*1\b|\b1[\-\s]*(?:е|м|го|ом)?\s*общежити\w*|\bперв\w*\s+общежити\w*")),
@@ -90,7 +226,7 @@ RE_FLOOR = re.compile(r"(?i)\b([1-9])[\-\s]*(?:м|ом|го|й)?\s*этаж\w*")
 
 # Университетские сервисы и ключевые домены (для объяснимости, системного слоя и причинно-следственных связей)
 SERVICE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("UComplex / ЭИОС", re.compile(r"(?i)\b(?:ucomplex|юкомплекс|эиос|личн\w*\s+кабинет\w*|портал\w*|bad\s+gateway|502|504|окно\s+входа|страниц\w*\s+входа|вход\w*\s+в\s+кабинет|крутится\s+вход|авторизац\w*)\b")),
+    ("UComplex / ЭИОС", re.compile(r"(?i)\b(?:ucomplex|ucompleks|юкомплекс\w*|укомплекс\w*|эиос|личн\w*\s+кабинет\w*|портал\w*|bad\s+gateway|502|504|окно\s+входа|страниц\w*\s+входа|вход\w*\s+в\s+кабинет|крутится\s+вход|авторизац\w*)\b")),
     ("Веб-ресурсы / Сайт", re.compile(r"(?i)\b(?:сайт\w*|страниц\w*|браузер\w*|гугл\w*|google|яндекс\w*|yandex|moodle|мудл|github|zoom|teams|youtube|ютуб|почт\w*|онлайн[\-\s]?тест\w*|загрузк\w*\s+обрыва\w*|обрыв\w*\s+в\s+\d|не\s+(?:открыва\w*|грузит\w*|загружа\w*|заходит\w*)|бесконечн\w*\s+загрузк\w*|ошибк\w*\s+соединен\w*|нет\s+доступа)\b")),
     ("Wi-Fi", re.compile(r"(?i)\b(?:wi[\-\s]?fi|вай[\-\s]?фай\w*|беспроводн\w*\s+сет\w*|точк\w*\s+доступа)\b")),
     ("Интернет / Сеть", re.compile(r"(?i)\b(?:интернет\w*|интерент\w*|инет\w*|сет[ьи]\w*|локальн\w*\s+сет\w*|офлайн|онлайн|dns|ip[\-\s]?адрес|подключени\w*\s+к\s+сети|потерял\w*\s+подключен\w*|нет\s+подключени\w*|пропал\w*\s+подключен\w*|переподключа\w*|кабел\w*|роутер\w*|коммутатор\w*|связ[ьи])\b")),
@@ -183,8 +319,9 @@ def normalize_building(raw: str | None) -> str | None:
     if not raw or not raw.strip():
         return None
     val = raw.strip()
+    norm_val = normalize_text_for_matching(val)
     for canonical, pat in BUILDING_PATTERNS:
-        if pat.search(val):
+        if pat.search(val) or pat.search(norm_val):
             return canonical
     return val
 
@@ -193,15 +330,17 @@ def normalize_room(raw: str | None) -> str | None:
     if not raw or not raw.strip():
         return None
     val = raw.strip()
-    m_hyph = re.search(r"(?:^|[\s,(])([1-9]-\d{2}[а-яa-z]?)(?=$|[\s,.)!?:;])", val, re.IGNORECASE)
-    if m_hyph:
-        return m_hyph.group(1).upper()
-    m = re.search(r"\b(\d{3}[а-яa-z]?)\b", val, re.IGNORECASE)
-    if m:
-        return m.group(1).upper()
-    for canonical, pat in NAMED_ROOMS:
-        if pat.search(val):
-            return canonical
+    norm_val = normalize_text_for_matching(val)
+    for candidate in (val, norm_val):
+        m_hyph = re.search(r"(?:^|[\s,(])([1-9]-\d{2}[а-яa-z]?)(?=$|[\s,.)!?:;])", candidate, re.IGNORECASE)
+        if m_hyph:
+            return m_hyph.group(1).upper()
+        m = re.search(r"\b(\d{3}[а-яa-z]?)\b", candidate, re.IGNORECASE)
+        if m:
+            return m.group(1).upper()
+        for canonical, pat in NAMED_ROOMS:
+            if pat.search(candidate):
+                return canonical
     return val
 
 
@@ -211,12 +350,14 @@ def extract_entities(
     csv_room: str | None = None,
 ) -> ExtractedEntities:
     """Извлекает корпус, аудиторию, этаж, пару, сервисы и ключевые леммы."""
+    match_text = normalize_text_for_matching(text_masked)
+
     # 1. Корпус (сначала CSV, если пусто — восстанавливаем из текста!)
     building = normalize_building(csv_building)
     building_source = "csv" if building else "none"
     if not building:
         for canonical, pat in BUILDING_PATTERNS:
-            if pat.search(text_masked):
+            if pat.search(match_text):
                 building = canonical
                 building_source = "text"
                 break
@@ -226,21 +367,21 @@ def extract_entities(
     room_source = "csv" if room else "none"
     if not room:
         for pat in ROOM_PATTERNS:
-            m = pat.search(text_masked)
+            m = pat.search(match_text)
             if m:
                 room = m.group(1).upper()
                 room_source = "text"
                 break
     if not room:
         for canonical, pat in NAMED_ROOMS:
-            if pat.search(text_masked):
+            if pat.search(match_text):
                 room = canonical
                 room_source = "text"
                 break
 
     # 3. Этаж
     floor: int | None = None
-    m_floor = RE_FLOOR.search(text_masked)
+    m_floor = RE_FLOOR.search(match_text)
     if m_floor:
         floor = int(m_floor.group(1))
     elif room and len(room) >= 3 and room[0].isdigit():
@@ -248,11 +389,11 @@ def extract_entities(
 
     # 4. Номер пары
     pair_number: int | None = None
-    m_pair = RE_PAIR_NUM.search(text_masked)
+    m_pair = RE_PAIR_NUM.search(match_text)
     if m_pair:
         pair_number = int(m_pair.group(1))
     else:
-        m_pair_w = RE_PAIR_WORD.search(text_masked)
+        m_pair_w = RE_PAIR_WORD.search(match_text)
         if m_pair_w:
             stem = m_pair_w.group(1).lower().replace("ё", "е")
             pair_number = PAIR_WORDS.get(stem)
@@ -260,44 +401,44 @@ def extract_entities(
     # 5. Сервисы и причинно-следственные домены
     services: list[str] = []
     for svc_name, pat in SERVICE_PATTERNS:
-        if pat.search(text_masked):
+        if pat.search(match_text):
             services.append(svc_name)
 
     # Убираем ложное срабатывание UComplex, когда речь про готовность справки или расписание
     if "Справки" in services and "UComplex / ЭИОС" in services:
-        if not re.search(r"(?i)(?:не\s+открыва|ошибк|502|504|вход|авториз|крутится)", text_masked):
+        if not re.search(r"(?i)(?:не\s+открыва|ошибк|502|504|вход|авториз|крутится)", match_text):
             services = [s for s in services if s != "UComplex / ЭИОС"]
     if "Расписание" in services and "UComplex / ЭИОС" in services:
-        if not re.search(r"(?i)(?:не\s+открыва|ошибк|502|504|вход|авториз|крутится)", text_masked):
+        if not re.search(r"(?i)(?:не\s+открыва|ошибк|502|504|вход|авториз|крутится)", match_text):
             services = [s for s in services if s != "UComplex / ЭИОС"]
     # Если пользователь явно пишет «даже с мобильного интернета / с телефона и дома» про UComplex —
     # это общевузовский сбой UComplex, а не сбой локального Wi-Fi!
     if "UComplex / ЭИОС" in services and re.search(
         r"(?i)(?:мобильн\w*\s+интернет|с\s+телефона\s+и\s+дома|даже\s+через\s+мобильн|даже\s+с\s+мобильн)",
-        text_masked,
+        match_text,
     ):
         services = [s for s in services if s != "Интернет / Сеть"]
     # «онлайн» в жалобе про расписание («на стенде в 9, онлайн в 10») ≠ проблема интернета
     if "Расписание" in services and "Интернет / Сеть" in services:
-        if not re.search(r"(?i)(?:интернет|интерент|wi[\-\s]?fi|вай[\-\s]?фай|сет[ьи]|подключен)", text_masked):
+        if not re.search(r"(?i)(?:интернет|интерент|wi[\-\s]?fi|вай[\-\s]?фай|сет[ьи]|подключен)", match_text):
             services = [s for s in services if s != "Интернет / Сеть"]
     # Инициатива по улучшению ЛК («можно добавить в личный кабинет...») ≠ сбой UComplex
     if "Инициативы / Среда" in services and "UComplex / ЭИОС" in services:
-        if not re.search(r"(?i)(?:не\s+открыва|ошибк|502|504|не\s+работа|крутится|вылета|не\s+получается\s+войти)", text_masked):
+        if not re.search(r"(?i)(?:не\s+открыва|ошибк|502|504|не\s+работа|крутится|вылета|не\s+получается\s+войти)", match_text):
             services = [s for s in services if s != "UComplex / ЭИОС"]
     # Соцстипендия и матпомощь — отдельный сервис (D05), не смешиваем с банковской выплатой (D13)
     if "Материальная помощь" in services and "Стипендия / Выплаты" in services:
         services = [s for s in services if s != "Стипендия / Выплаты"]
     # Если речь о студенческой инициативе «доступные розетки для студентов / зарядка», не путаем с аварийным электричеством
     if "Инициативы / Среда" in services and "Электричество / Свет" in services:
-        if not re.search(r"(?i)(?:вывалива|болтает|искр|слом|перегорел|не\s+горит|мига|морга|обесточ)", text_masked):
+        if not re.search(r"(?i)(?:вывалива|болтает|искр|слом|перегорел|не\s+горит|мига|морга|обесточ)", match_text):
             services = [s for s in services if s != "Электричество / Свет"]
     # «больше столов» (рабочих столов) ≠ столовая!
     if "Инициативы / Среда" in services and "Столовая / Оплата" in services:
-        if "столов" in text_masked.lower() and not re.search(r"(?i)(?:столов(?:ая|ой|ую)|пищеблок|касс|обед)", text_masked):
+        if "столов" in match_text.lower() and not re.search(r"(?i)(?:столов(?:ая|ой|ую)|пищеблок|касс|обед)", match_text):
             services = [s for s in services if s != "Столовая / Оплата"]
     # Убираем «Столовая» из «больше столов» в NAMED_ROOMS
-    if room == "Столовая" and re.search(r"(?i)\bстолов\b", text_masked) and not re.search(r"(?i)(?:столов(?:ая|ой|ую)|буфет|обед)", text_masked):
+    if room == "Столовая" and re.search(r"(?i)\bстолов\b", match_text) and not re.search(r"(?i)(?:столов(?:ая|ой|ую)|буфет|обед)", match_text):
         room = None
         room_source = "none"
 
@@ -307,12 +448,12 @@ def extract_entities(
         if dom and dom not in causal_domains:
             causal_domains.append(dom)
     # Если техника (ПК/проектор) «не включается / обесточена», добавляем возможный домен питания
-    if ("ПО / Компьютеры" in services or "Проектор" in services) and RE_POWER_SYMPTOM.search(text_masked):
+    if ("ПО / Компьютеры" in services or "Проектор" in services) and RE_POWER_SYMPTOM.search(match_text):
         if "POWER_SUPPLY" not in causal_domains:
             causal_domains.append("POWER_SUPPLY")
 
     # 6. Значимые леммы (для объяснимости «Почему объединено?»)
-    cleaned = re.sub(r"\[[А-ЯA-Z0-9_]+\]", " ", text_masked)
+    cleaned = re.sub(r"\[[А-ЯA-Z0-9_]+\]", " ", match_text)
     raw_tokens = RE_WORD.findall(cleaned)
     lemmas: list[str] = []
     seen: set[str] = set()

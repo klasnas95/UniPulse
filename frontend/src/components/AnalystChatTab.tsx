@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ArrowUpRight, Loader2, Send } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Loader2, RotateCcw, Send } from 'lucide-react';
 import { api } from '../api';
 import type { AnalystChatMessage } from '../types';
 
@@ -12,6 +12,41 @@ interface ChatItem extends AnalystChatMessage {
   cited?: string[];
   provider?: string;
   latencyMs?: number;
+}
+
+const CHAT_STORAGE_KEY = 'unipulse_analyst_chat_v1';
+const DRAFT_STORAGE_KEY = 'unipulse_analyst_draft_v1';
+
+function buildWelcomeMessage(datasetName: string): ChatItem {
+  return {
+    role: 'assistant',
+    content: `ИИ-аналитик UniPulse подключён к набору «${datasetName}». Все персональные данные предварительно скрыты. Задайте вопрос — отвечу по фактам со ссылками на ID проблем.`,
+  };
+}
+
+function loadSavedMessages(datasetName: string): ChatItem[] {
+  try {
+    const raw = window.localStorage.getItem(CHAT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length > 0 &&
+        parsed.every(
+          (m) =>
+            m &&
+            typeof m === 'object' &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.content === 'string',
+        )
+      ) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return [buildWelcomeMessage(datasetName)];
 }
 
 function renderRichText(text: string): React.ReactNode {
@@ -35,14 +70,53 @@ const STARTER_PROMPTS = [
 ];
 
 export const AnalystChatTab: React.FC<Props> = ({ datasetName, onJumpToIncident }) => {
-  const [messages, setMessages] = useState<ChatItem[]>([
-    {
-      role: 'assistant',
-      content: `ИИ-аналитик UniPulse подключён к набору «${datasetName}». Все персональные данные предварительно скрыты. Задайте вопрос — отвечу по фактам со ссылками на ID проблем.`,
-    },
-  ]);
-  const [input, setInput] = useState('');
+  const [messages, setMessages] = useState<ChatItem[]>(() => loadSavedMessages(datasetName));
+  const [input, setInput] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(DRAFT_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [loading, setLoading] = useState(false);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setMessages((prev) =>
+      prev.length === 1 && prev[0].role === 'assistant'
+        ? [buildWelcomeMessage(datasetName)]
+        : prev,
+    );
+  }, [datasetName]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-40)));
+    } catch {
+      // ignore storage write error
+    }
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [messages, loading]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, input);
+    } catch {
+      // ignore storage write error
+    }
+  }, [input]);
+
+  const clearChat = () => {
+    if (loading) return;
+    try {
+      window.localStorage.removeItem(CHAT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setMessages([buildWelcomeMessage(datasetName)]);
+  };
 
   const sendQuestion = async (q: string) => {
     const trimmed = q.trim();
@@ -82,11 +156,23 @@ export const AnalystChatTab: React.FC<Props> = ({ datasetName, onJumpToIncident 
 
   return (
     <section className="mx-auto max-w-4xl rounded-xl border border-paper-200 bg-white">
-      <div className="border-b border-paper-200 px-5 py-4">
-        <h2 className="font-display text-lg font-bold text-ink-950">ИИ-Аналитик ЧГУ</h2>
-        <p className="mt-0.5 text-xs text-ink-500">
-          Ответы строго по загруженным обращениям с проверяемыми ссылками на карточки проблем
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper-200 px-5 py-4">
+        <div>
+          <h2 className="font-display text-lg font-bold text-ink-950">ИИ-Аналитик ЧГУ</h2>
+          <p className="mt-0.5 text-xs text-ink-500">
+            Ответы строго по загруженным обращениям с проверяемыми ссылками на карточки проблем
+          </p>
+        </div>
+        {messages.length > 1 && !loading && (
+          <button
+            type="button"
+            onClick={clearChat}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-700 transition hover:border-ink-900 hover:text-ink-950"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Очистить чат
+          </button>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-1.5 border-b border-paper-200 bg-paper-50 px-5 py-3">
@@ -103,14 +189,14 @@ export const AnalystChatTab: React.FC<Props> = ({ datasetName, onJumpToIncident 
         ))}
       </div>
 
-      <div className="max-h-[480px] min-h-[280px] space-y-4 overflow-y-auto px-5 py-5">
+      <div ref={listRef} className="max-h-[480px] min-h-[280px] space-y-4 overflow-y-auto px-5 py-5">
         {messages.map((m, idx) => (
           <div
             key={idx}
             className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
           >
             <div
-              className={`max-w-[86%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
+              className={`max-w-[86%] min-w-0 break-words rounded-xl px-4 py-3 text-sm leading-relaxed ${
                 m.role === 'user'
                   ? 'bg-ink-900 text-white'
                   : 'border border-paper-200 bg-paper-50 text-ink-900'

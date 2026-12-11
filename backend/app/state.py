@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 from typing import Any
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from .config import DATA_DIR, AppConfig, load_config
 from .clusterer import IncidentClusterer, _is_numeric_room
 from .csv_loader import load_appeals_csv, load_departments_csv
-from .evaluator import evaluate_on_dataset
+from .entity_extractor import extract_entities, normalize_text_for_matching
+from .evaluator import evaluate_all_labeled, evaluate_new_100, evaluate_on_dataset
 from .llm_service import build_extractive_card
 from .models import (
+    AdminChatMessage,
+    AdminChatPostRequest,
     AnalysisResult,
     AnalystChatRequest,
     AnalystChatResponse,
@@ -29,6 +34,37 @@ from .models import (
 from .pipeline import UniPulsePipeline
 
 
+def build_status_notice(card: IncidentCard | None) -> str:
+    """Формирует понятное сообщение о статусе «решается» / «решена» для сайта и Telegram-бота."""
+    if card is None:
+        return ""
+    if card.status == "in_progress":
+        custom = (card.public_status_message or "").strip()
+        if custom:
+            return custom
+        has_loc_in_title = bool(
+            (card.room and card.room.lower() in card.title.lower())
+            or (card.building and card.building.lower() in card.title.lower())
+        )
+        loc_str = ""
+        if not has_loc_in_title:
+            room_fmt = f"ауд. {card.room}" if card.room and card.room[0].isdigit() else card.room
+            bits = [x for x in (card.building, room_fmt) if x]
+            if bits:
+                loc_str = f" ({', '.join(bits)})"
+        eta = f", ориентир восстановления — {card.resolution_eta.strip()}" if card.resolution_eta.strip() else ""
+        return f"Знаем про «{card.title}»{loc_str} — «{card.department}» уже на месте и устраняет проблему{eta}."
+    if card.status == "resolved":
+        custom = (card.public_status_message or "").strip()
+        if custom:
+            return custom
+        return (
+            f"Проблема «{card.title}» отмечена как решённая подразделением «{card.department}». "
+            f"Если сбой ещё сохраняется — напишите подробнее, мы перепроверим."
+        )
+    return ""
+
+
 class AppState:
     def __init__(self, config: AppConfig | None = None) -> None:
         self.config = config or load_config()
@@ -36,8 +72,126 @@ class AppState:
         self.departments: list[Department] = []
         self.result: AnalysisResult | None = None
         self.last_eval: EvaluationReport | None = None
+        self.revision: int = 1
+        self._admin_events: list[dict[str, Any]] = []
+        self._admin_event_seq: int = 0
+        self._admin_chat_path: Path = DATA_DIR / ".admin_chat.json"
+        self._admin_chat: list[AdminChatMessage] = []
+        self._admin_chat_seq: int = 0
+        self.admin_chat_revision: int = 1
         self._lock = threading.RLock()
         self._load_default_departments()
+        self._load_admin_chat()
+
+    def _load_admin_chat(self) -> None:
+        if not self._admin_chat_path.exists():
+            return
+        try:
+            raw = json.loads(self._admin_chat_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                msgs = [AdminChatMessage(**item) for item in raw[-200:] if isinstance(item, dict)]
+                self._admin_chat = msgs
+                self._admin_chat_seq = len(msgs)
+        except Exception:
+            self._admin_chat = []
+
+    def _save_admin_chat(self) -> None:
+        try:
+            self._admin_chat_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = [m.model_dump() for m in self._admin_chat[-200:]]
+            self._admin_chat_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def get_admin_chat(self, limit: int = 100) -> dict[str, Any]:
+        with self._lock:
+            items = self._admin_chat[-limit:]
+            return {
+                "messages": [m.model_dump() for m in items],
+                "revision": self.admin_chat_revision,
+                "count": len(self._admin_chat),
+            }
+
+    def post_admin_chat(self, req: AdminChatPostRequest) -> AdminChatMessage:
+        with self._lock:
+            clean_text = req.text.strip()
+            if not clean_text:
+                raise ValueError("Сообщение не может быть пустым.")
+            self._admin_chat_seq += 1
+            msg = AdminChatMessage(
+                id=f"MSG-{self._admin_chat_seq:04d}",
+                sender=req.sender,
+                text=clean_text,
+                source=(req.source or "web").strip()[:32],
+                incident_id=(req.incident_id or "").strip() or None,
+                created_at=datetime.now(timezone.utc).isoformat(),
+            )
+            self._admin_chat.append(msg)
+            if len(self._admin_chat) > 200:
+                self._admin_chat = self._admin_chat[-200:]
+            self.admin_chat_revision += 1
+            self.revision += 1
+            self._save_admin_chat()
+            self._push_admin_event(
+                event_type="admin_chat",
+                appeal_id=msg.id,
+                text_masked=msg.text,
+                channel=msg.source,
+                incident=None,
+                extra={
+                    "sender": msg.sender,
+                    "incident_id": msg.incident_id,
+                },
+            )
+            return msg
+
+    def _push_admin_event(
+        self,
+        event_type: str,
+        appeal_id: str,
+        text_masked: str,
+        channel: str,
+        incident: IncidentCard | None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        self._admin_event_seq += 1
+        ev = {
+            "event_id": self._admin_event_seq,
+            "event_type": event_type,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "appeal_id": appeal_id,
+            "text_masked": text_masked,
+            "channel": channel,
+            "incident": (
+                {
+                    "incident_id": incident.incident_id,
+                    "title": incident.title,
+                    "department": incident.department,
+                    "building": incident.building,
+                    "room": incident.room,
+                    "appeals_count": incident.appeals_count,
+                    "status": incident.status,
+                    "resolution_eta": incident.resolution_eta,
+                    "severity": incident.severity,
+                    "updated_by": incident.updated_by,
+                }
+                if incident
+                else None
+            ),
+        }
+        if extra:
+            ev.update(extra)
+        self._admin_events.append(ev)
+        if len(self._admin_events) > 200:
+            self._admin_events = self._admin_events[-200:]
+
+    def get_admin_events(self, after_id: int = 0) -> dict[str, Any]:
+        with self._lock:
+            events = [e for e in self._admin_events if e["event_id"] > after_id]
+            return {"events": events, "latest_id": self._admin_event_seq}
 
     def _load_default_departments(self) -> None:
         v2_dept = DATA_DIR / "UniPulse_CHGU_departments_v2.csv"
@@ -83,6 +237,7 @@ class AppState:
                 csv_meta=meta,
                 use_llm=use_llm,
             )
+            self.revision += 1
             return self.result
 
     def analyze_preset(self, preset: str, use_llm: bool = True) -> AnalysisResult:
@@ -107,12 +262,24 @@ class AppState:
                 csv_meta=meta,
                 use_llm=use_llm,
             )
+            self.revision += 1
             return self.result
 
     def add_live_appeal(self, payload: LiveAppealInput) -> dict[str, Any]:
         with self._lock:
             res = self.ensure_demo_loaded(use_llm=False)
-            return self.pipeline.ingest_live_appeal(res, payload)
+            outcome = self.pipeline.ingest_live_appeal(res, payload)
+            inc: IncidentCard | None = outcome.get("matched_incident")
+            outcome["status_notice"] = build_status_notice(inc)
+            self.revision += 1
+            self._push_admin_event(
+                event_type="live_appeal",
+                appeal_id=outcome["appeal"].id,
+                text_masked=outcome["appeal"].text_masked,
+                channel=payload.channel,
+                incident=inc,
+            )
+            return outcome
 
     def update_incident(self, incident_id: str, action: OperatorActionRequest) -> dict[str, Any]:
         with self._lock:
@@ -127,6 +294,14 @@ class AppState:
                 card.next_step = f"Передать на проверку в «{action.department}»"
             if action.operator_note is not None:
                 card.operator_note = action.operator_note
+            if action.resolution_eta is not None:
+                card.resolution_eta = action.resolution_eta.strip()
+            if action.public_status_message is not None:
+                card.public_status_message = action.public_status_message.strip()
+            if action.updated_by is not None:
+                card.updated_by = action.updated_by.strip()
+            card.updated_at = datetime.now(timezone.utc).isoformat()
+            self.revision += 1
             return card.model_dump()
 
     def detach_appeal(self, incident_id: str, appeal_id: str) -> AnalysisResult:
@@ -156,9 +331,30 @@ class AppState:
                         rem_app.incident_id = None
                         res.singletons.insert(0, rem_app)
                 res.incidents = [c for c in res.incidents if c.incident_id != incident_id]
+            else:
+                self._recompute_card_audit(res, card)
 
             self.pipeline._refresh_summary_and_pulse(res)
+            self.revision += 1
             return res
+
+    def _recompute_card_audit(self, res: AnalysisResult, card: IncidentCard) -> None:
+        import numpy as np
+
+        by_id = {a.id: a for a in res.appeals}
+        c_appeals = [by_id[aid] for aid in card.appeal_ids if aid in by_id]
+        if not c_appeals:
+            return
+        vecs = self.pipeline.embedder.encode([a.text_masked for a in c_appeals], task="cluster")
+        sub_sim = np.matmul(vecs, vecs.T)
+        prev_causal = card.evidence.causal_link_ru
+        ev = IncidentClusterer.build_evidence(c_appeals, sub_sim, scope=card.scope)
+        if not ev.causal_link_ru and prev_causal:
+            ev.causal_link_ru = prev_causal
+        card.evidence = ev
+        card.tribunal, card.confidence = IncidentClusterer.build_tribunal(
+            c_appeals, sub_sim, card.scope, card.evidence
+        )
 
     def merge_incidents(self, source_id: str, target_id: str) -> AnalysisResult:
         """Human-in-the-Loop: оператор объединяет две карточки в одну."""
@@ -186,7 +382,9 @@ class AppState:
                     app.incident_id = dst.incident_id
 
             res.incidents = [c for c in res.incidents if c.incident_id != source_id]
+            self._recompute_card_audit(res, dst)
             self.pipeline._refresh_summary_and_pulse(res)
+            self.revision += 1
             return res
 
     def update_llm_settings(self, req: SettingsUpdateRequest) -> dict[str, Any]:
@@ -202,21 +400,39 @@ class AppState:
             self.pipeline.update_settings(new_settings)
             return new_settings.public_view()
 
-    def run_evaluation(self, dataset: str = "holdout") -> EvaluationReport:
+    def run_evaluation(self, dataset: str = "new_100") -> EvaluationReport:
         with self._lock:
-            if dataset == "demo":
-                app_path = DATA_DIR / "appeals_demo.csv"
-                gt_path = DATA_DIR / "appeals_demo_gt.csv"
-            else:
-                app_path = DATA_DIR / "appeals_holdout.csv"
-                gt_path = DATA_DIR / "appeals_holdout_gt.csv"
             eval_depts = load_departments_csv(DATA_DIR / "departments.csv")
-            report = evaluate_on_dataset(
-                pipeline=self.pipeline,
-                appeals_path=app_path,
-                ground_truth_path=gt_path,
-                departments=eval_depts,
-            )
+            if dataset == "new_100":
+                report = evaluate_new_100(
+                    pipeline=self.pipeline,
+                    holdout_path=DATA_DIR / "appeals_holdout.csv",
+                    holdout_gt_path=DATA_DIR / "appeals_holdout_gt.csv",
+                    departments=eval_depts,
+                )
+            elif dataset == "all":
+                report = evaluate_all_labeled(
+                    pipeline=self.pipeline,
+                    demo_path=DATA_DIR / "appeals_demo.csv",
+                    demo_gt_path=DATA_DIR / "appeals_demo_gt.csv",
+                    holdout_path=DATA_DIR / "appeals_holdout.csv",
+                    holdout_gt_path=DATA_DIR / "appeals_holdout_gt.csv",
+                    departments=eval_depts,
+                )
+            elif dataset == "demo":
+                report = evaluate_on_dataset(
+                    pipeline=self.pipeline,
+                    appeals_path=DATA_DIR / "appeals_demo.csv",
+                    ground_truth_path=DATA_DIR / "appeals_demo_gt.csv",
+                    departments=eval_depts,
+                )
+            else:
+                report = evaluate_on_dataset(
+                    pipeline=self.pipeline,
+                    appeals_path=DATA_DIR / "appeals_holdout.csv",
+                    ground_truth_path=DATA_DIR / "appeals_holdout_gt.csv",
+                    departments=eval_depts,
+                )
             self.last_eval = report
             return report
 
@@ -241,9 +457,14 @@ class AppState:
             category=card.category,
             dept_obj=dept_obj,
         )
-        # Сохраняем ручные правки оператора (статус и комментарий)
+        # Сохраняем ручные правки оператора (статус, ETA, публичный статус, комментарий) и судебный вердикт 3 агентов
         enriched.status = card.status
         enriched.operator_note = card.operator_note
+        enriched.resolution_eta = card.resolution_eta
+        enriched.public_status_message = card.public_status_message
+        if card.tribunal.source.startswith("3-agents:"):
+            enriched.tribunal = card.tribunal
+            enriched.confidence = card.confidence
 
         with self._lock:
             for i, c in enumerate(res.incidents):
@@ -251,7 +472,36 @@ class AppState:
                     res.incidents[i] = enriched
                     break
             res.summary.llm_mode_used = enriched.generation_mode
+            self.revision += 1
             return enriched
+
+    def run_incident_tribunal(self, incident_id: str) -> IncidentCard:
+        """Запускает 3-ролевой «Суд над проблемой» (Обвинитель / Защитник / Судья) через ИИ."""
+        import numpy as np
+
+        with self._lock:
+            res = self.ensure_demo_loaded(use_llm=False)
+            card = next((c for c in res.incidents if c.incident_id == incident_id), None)
+            if card is None:
+                raise KeyError(f"Инцидент {incident_id} не найден")
+            by_id = {a.id: a for a in res.appeals}
+            c_appeals = [by_id[aid] for aid in card.appeal_ids if aid in by_id]
+
+        sub_sim = None
+        if len(c_appeals) >= 2:
+            vecs = self.pipeline.embedder.encode([a.text_masked for a in c_appeals], task="cluster")
+            sub_sim = np.matmul(vecs, vecs.T)
+
+        tribunal, conf = self.pipeline.llm.run_problem_tribunal(card, c_appeals, sub_sim=sub_sim)
+
+        with self._lock:
+            live_card = next((c for c in res.incidents if c.incident_id == incident_id), card)
+            live_card.tribunal = tribunal
+            live_card.confidence = conf
+            if tribunal.source.startswith("3-agents:"):
+                res.summary.llm_mode_used = tribunal.source.replace("3-agents:", "")
+            self.revision += 1
+            return live_card
 
     def enrich_top_incidents(self, limit: int = 8) -> AnalysisResult:
         """Параллельно обогащает топ-N приоритетных карточек через активную LLM."""
@@ -274,6 +524,37 @@ class AppState:
             history=req.history,
         )
 
+    @staticmethod
+    def _find_mentioned_active_incident(
+        message: str, res: AnalysisResult, cited_ids: list[str]
+    ) -> IncidentCard | None:
+        """Проверяет, упоминает ли пользователь проблему, которая сейчас уже в работе (in_progress)."""
+        by_id = {c.incident_id: c for c in res.incidents}
+        for cid in cited_ids:
+            card = by_id.get(cid)
+            if card and card.status == "in_progress":
+                return card
+
+        active_cards = [c for c in res.incidents if c.status == "in_progress"]
+        if not active_cards:
+            return None
+
+        ent = extract_entities(message)
+        norm_low = normalize_text_for_matching(message).lower()
+        for card in active_cards:
+            if card.room and ent.room and card.room.lower() == ent.room.lower():
+                if not ent.services or not card.evidence.shared_services or (set(ent.services) & set(card.evidence.shared_services)):
+                    return card
+            if card.scope == "campus_systemic" and card.evidence.shared_services:
+                if set(ent.services) & set(card.evidence.shared_services):
+                    return card
+            if card.building and ent.building and card.building == ent.building:
+                if card.evidence.shared_services and (set(ent.services) & set(card.evidence.shared_services)):
+                    return card
+            if card.room and card.room.lower() in norm_low and len(card.room) >= 3:
+                return card
+        return None
+
     def handle_bot_support(self, req: BotSupportRequest) -> BotSupportResponse:
         """Единый ИИ-поддержки для Telegram-бота и Mini App: общается, отвечает на вопросы и принимает реальные сбои."""
         with self._lock:
@@ -287,10 +568,22 @@ class AppState:
         )
 
         if ai["intent"] != "incident_report":
+            active_inc = self._find_mentioned_active_incident(req.message, res, ai["cited_incident_ids"])
+            status_notice = build_status_notice(active_inc)
+            reply_txt = ai["reply"]
+            cited = list(ai["cited_incident_ids"])
+            if active_inc and active_inc.incident_id not in cited:
+                cited.insert(0, active_inc.incident_id)
+            if status_notice:
+                eta_missing = bool(active_inc and active_inc.resolution_eta and active_inc.resolution_eta not in reply_txt)
+                if eta_missing or ("реша" not in reply_txt.lower() and "на месте" not in reply_txt.lower() and "устраня" not in reply_txt.lower()):
+                    reply_txt = f"{reply_txt}\n\n{status_notice}"
             return BotSupportResponse(
                 intent=ai["intent"],
-                reply=ai["reply"],
-                cited_incident_ids=ai["cited_incident_ids"],
+                reply=reply_txt,
+                cited_incident_ids=cited,
+                matched_incident=active_inc,
+                status_notice=status_notice,
                 provider_used=ai["provider_used"],
                 latency_ms=ai["latency_ms"],
             )
@@ -307,6 +600,15 @@ class AppState:
                     channel=req.channel,
                 ),
             )
+            inc_for_ev: IncidentCard | None = outcome.get("matched_incident")
+            self.revision += 1
+            self._push_admin_event(
+                event_type="live_appeal",
+                appeal_id=outcome["appeal"].id,
+                text_masked=outcome["appeal"].text_masked,
+                channel=req.channel,
+                incident=inc_for_ev,
+            )
 
         appeal = outcome["appeal"]
         inc: IncidentCard | None = outcome.get("matched_incident")
@@ -314,12 +616,18 @@ class AppState:
         if inc and inc.incident_id not in cited:
             cited.insert(0, inc.incident_id)
 
+        status_notice = build_status_notice(inc)
+        reply_txt = ai["reply"]
+        if status_notice:
+            reply_txt = f"{status_notice}\n\nВаш сигнал добавлен в карточку [{inc.incident_id}]." if inc else status_notice
+
         return BotSupportResponse(
             intent="incident_report",
-            reply=ai["reply"],
+            reply=reply_txt,
             cited_incident_ids=cited,
             created_appeal_id=appeal.id,
             matched_incident=inc,
+            status_notice=status_notice,
             pii_redacted_count=appeal.pii_count,
             provider_used=ai["provider_used"],
             latency_ms=ai["latency_ms"],
@@ -327,8 +635,6 @@ class AppState:
 
     def confirm_me_too(self, incident_id: str, channel: str = "miniapp") -> IncidentCard:
         """Кнопка «У меня тоже (+1)» в Mini App: добавляет подтверждение и поднимает проблему вверх."""
-        from datetime import datetime, timezone
-
         with self._lock:
             res = self.ensure_demo_loaded(use_llm=False)
             card = next((c for c in res.incidents if c.incident_id == incident_id), None)
@@ -341,7 +647,6 @@ class AppState:
             text = f"Подтверждение из Mini App («У меня тоже»): {card.title}" + (f" ({loc_str})" if loc_str else "")
             new_id = f"LIVE-{len(res.appeals) + 1:04d}"
 
-            from .entity_extractor import extract_entities
             from .models import AppealRecord
 
             appeal = AppealRecord(
@@ -365,7 +670,16 @@ class AppState:
             card.updated_at = now_iso
             card.is_live_updated = True
             card.priority_score = round(min(100.0, card.priority_score + 2.0), 1)
+            self._recompute_card_audit(res, card)
             self.pipeline._refresh_summary_and_pulse(res)
+            self.revision += 1
+            self._push_admin_event(
+                event_type="me_too",
+                appeal_id=appeal.id,
+                text_masked=text,
+                channel=channel,
+                incident=card,
+            )
             return card
 
     def run_deep_causal_link(self) -> dict[str, Any]:
@@ -389,6 +703,7 @@ class AppState:
         with self._lock:
             import numpy as np
 
+            touched_cards: list[IncidentCard] = []
             for lk in links:
                 src_id, dst_id, reason = lk["source_id"], lk["target_id"], lk["reason_ru"]
                 inc_map = {c.incident_id: c for c in res.incidents}
@@ -421,6 +736,7 @@ class AppState:
                     card.pii_redacted_in_cluster += app.pii_count
                     card.evidence.causal_link_ru = note
                     res.singletons = [x for x in res.singletons if x.id != app.id]
+                    touched_cards.append(card)
                     applied.append(lk)
                 elif dst_id in sng_map and src_id in inc_map:
                     app = sng_map[dst_id]
@@ -431,6 +747,7 @@ class AppState:
                     card.pii_redacted_in_cluster += app.pii_count
                     card.evidence.causal_link_ru = note
                     res.singletons = [x for x in res.singletons if x.id != app.id]
+                    touched_cards.append(card)
                     applied.append(lk)
                 # Случай 2: два одиночных обращения образуют новый причинно-следственный инцидент
                 elif src_id in sng_map and dst_id in sng_map:
@@ -438,7 +755,8 @@ class AppState:
                     inc_id = f"INC-{len(res.incidents) + 1:02d}"
                     pair = [a1, a2]
                     vecs = self.pipeline.embedder.encode([p.text_masked for p in pair], task="cluster")
-                    ev = IncidentClusterer.build_evidence(pair, np.matmul(vecs, vecs.T), scope="local")
+                    sim_mat = np.matmul(vecs, vecs.T)
+                    ev = IncidentClusterer.build_evidence(pair, sim_mat, scope="local")
                     ev.causal_link_ru = note
                     dept_obj = next((d for d in res.departments if d.name == a1.department), None)
                     new_card = build_extractive_card(
@@ -450,6 +768,7 @@ class AppState:
                         category=a1.category,
                         dept_obj=dept_obj,
                         mode_label=f"causal:{provider_used}",
+                        sub_sim=sim_mat,
                     )
                     a1.incident_id = inc_id
                     a2.incident_id = inc_id
@@ -473,7 +792,14 @@ class AppState:
                         if app is not None:
                             app.incident_id = dst_c.incident_id
                     res.incidents = [c for c in res.incidents if c.incident_id != src_c.incident_id]
+                    touched_cards.append(dst_c)
                     applied.append(lk)
+
+            seen_touched: set[str] = set()
+            for tc in touched_cards:
+                if tc.incident_id not in seen_touched and any(c.incident_id == tc.incident_id for c in res.incidents):
+                    seen_touched.add(tc.incident_id)
+                    self._recompute_card_audit(res, tc)
 
             if applied:
                 self.pipeline._refresh_summary_and_pulse(res)

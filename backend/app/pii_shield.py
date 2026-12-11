@@ -178,7 +178,7 @@ class PIIShield:
                 continue
             frag_low = frag.lower()
             if frag_low in NON_PERSON_WHITELIST or any(
-                w in frag_low for w in ("дудаев", "шерипов", "яшин", "кишиев", "кадыров", "субр", "лань", "имфит")
+                w in frag_low for w in ("дудаев", "дудаве", "шерип", "яшин", "яшен", "кишиев", "кадыров", "субр", "лань", "имфит")
             ):
                 continue
             # Избегаем маскирования обычных нарицательных слов с маленькой буквы

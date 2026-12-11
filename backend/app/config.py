@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 from pathlib import Path
 from typing import Literal
@@ -32,7 +33,7 @@ class LLMSettings(BaseModel):
         )
     )
     provider: LLMProviderType = Field(
-        default_factory=lambda: _parse_provider(os.getenv("LLM_PROVIDER", "cloud_api"))
+        default_factory=lambda: _parse_provider(os.getenv("LLM_PROVIDER", "strata_local"))
     )
     cloud_api_base_url: str = Field(
         default_factory=lambda: os.getenv(
@@ -87,8 +88,8 @@ class LLMSettings(BaseModel):
 
 def _parse_provider(raw: str) -> LLMProviderType:
     allowed = {"cloud_api", "strata_local", "embedded_local", "extractive_fallback"}
-    clean = (raw or "cloud_api").strip().lower()
-    return clean if clean in allowed else "cloud_api"  # type: ignore[return-value]
+    clean = (raw or "strata_local").strip().lower()
+    return clean if clean in allowed else "strata_local"  # type: ignore[return-value]
 
 
 def _mask_secret(value: str) -> str:
@@ -105,10 +106,31 @@ class AppConfig(BaseModel):
     telegram_bot_token: str = Field(
         default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "")
     )
+    admin_bot_token: str = Field(
+        default_factory=lambda: os.getenv("ADMIN_BOT_TOKEN", "")
+    )
+    admin_password: str = Field(
+        default_factory=lambda: os.getenv("ADMIN_PASSWORD", "admin111")
+    )
+    admin2_password: str = Field(
+        default_factory=lambda: os.getenv("ADMIN2_PASSWORD", "admin222")
+    )
     public_app_url: str = Field(
         default_factory=lambda: os.getenv("PUBLIC_APP_URL", "http://localhost:8000")
     )
     llm: LLMSettings = Field(default_factory=LLMSettings)
+
+    def resolve_admin_account(self, password: str) -> dict[str, str] | None:
+        entered = (password or "").strip()
+        if not entered:
+            return None
+        p1 = self.admin_password.strip()
+        p2 = self.admin2_password.strip()
+        if p1 and hmac.compare_digest(entered, p1):
+            return {"admin_id": "111", "name": "111", "label": "Кабинет 111"}
+        if p2 and hmac.compare_digest(entered, p2):
+            return {"admin_id": "222", "name": "222", "label": "Кабинет 222"}
+        return None
 
 
 def load_config() -> AppConfig:

@@ -204,7 +204,14 @@ def export_executive_pdf(result: AnalysisResult) -> bytes:
     story.append(Paragraph("Приоритетные карточки проблем", st_h2))
 
     sev_ru = {"critical": "КРИТИЧЕСКИЙ", "high": "ВЫСОКИЙ", "medium": "СРЕДНИЙ", "low": "НИЗКИЙ"}
-    status_ru = {"new": "На проверке", "confirmed": "Подтверждено", "rejected": "Отклонено", "routed": "Передано в службу"}
+    status_ru = {
+        "new": "На проверке",
+        "confirmed": "Подтверждено",
+        "routed": "Передано в службу",
+        "in_progress": "Решается",
+        "resolved": "Решена",
+        "rejected": "Отклонено",
+    }
 
     for c in result.incidents[:20]:
         loc = ", ".join(x for x in (c.building, f"ауд. {c.room}" if c.room else None) if x) or "Не указана / весь вуз"
@@ -226,6 +233,11 @@ def export_executive_pdf(result: AnalysisResult) -> bytes:
             ],
             [Paragraph(f"<b>Суть:</b> {_esc(c.summary)}", st_body)],
             [Paragraph(f"<b>Почему объединено:</b> {_esc(c.evidence.explanation_ru)}", st_small)],
+            *(
+                [[Paragraph(f"<b>Суд над проблемой:</b> {_esc(c.tribunal.judge_ru)}", st_small)]]
+                if c.tribunal and c.tribunal.judge_ru
+                else []
+            ),
             [Paragraph(f"<b>Следующий шаг:</b> {_esc(c.recommended_action)}", st_body)],
             [Paragraph(f"<b>Исходные ID:</b> {_esc(ids_preview)}", st_small)],
         ]

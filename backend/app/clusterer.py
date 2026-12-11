@@ -9,7 +9,7 @@ from typing import Literal
 import numpy as np
 from sklearn.cluster import AgglomerativeClustering
 
-from .models import AppealRecord, ClusterEvidence
+from .models import AppealRecord, ClusterEvidence, ProblemTribunal
 
 # Сервисы, способные вызывать массовые сбои на уровне всего вуза (даже в разных корпусах)
 CAMPUS_SYSTEMIC_SERVICES = {
@@ -116,9 +116,11 @@ class IncidentClusterer:
         # Сортируем по убыванию размера и присваиваем доказательства
         raw_clusters.sort(key=lambda c: len(c["indices"]), reverse=True)
         for c in raw_clusters:
+            sub_sim = sim_matrix[np.ix_(c["indices"], c["indices"])]
+            c["sub_sim"] = sub_sim
             c["evidence"] = self.build_evidence(
                 appeals=[appeals[i] for i in c["indices"]],
-                sub_sim=sim_matrix[np.ix_(c["indices"], c["indices"])],
+                sub_sim=sub_sim,
                 scope=c["scope"],
             )
         return raw_clusters
@@ -307,7 +309,16 @@ class IncidentClusterer:
                 if ai.department != aj.department:
                     if same_room and shared_causal and gap <= 3:
                         d += 0.05
-                    elif no_loc_conflict and gap <= 2 and sem >= 0.62 and (not svc_i or not svc_j or (svc_i & svc_j) or shared_causal):
+                    elif same_room and gap <= 2 and sem >= 0.72:
+                        d += 0.14
+                    elif (
+                        not ri
+                        and not rj
+                        and same_building
+                        and shared_causal
+                        and gap <= 2
+                        and (shared_causal & {"NET_CONNECTIVITY", "POWER_SUPPLY", "WATER_SUPPLY"})
+                    ):
                         d += 0.14
                     else:
                         d += 0.55
@@ -522,4 +533,158 @@ class IncidentClusterer:
             shared_terms=shared_terms,
             causal_link_ru=causal_link_ru,
             explanation_ru="; ".join(parts) + ".",
+        )
+
+    @staticmethod
+    def build_tribunal(
+        appeals: list[AppealRecord],
+        sub_sim: np.ndarray | None,
+        scope: Literal["local", "building_systemic", "campus_systemic"],
+        evidence: ClusterEvidence,
+    ) -> tuple[ProblemTribunal, float]:
+        """«Суд над проблемой»: Обвинитель (ЗА связь), Защитник (ПРОТИВ) и Судья (вердикт)."""
+        n = len(appeals)
+        if n == 0:
+            return ProblemTribunal(), 0.5
+        if n == 1:
+            a0 = appeals[0]
+            return (
+                ProblemTribunal(
+                    verdict="needs_review",
+                    prosecutor_ru=f"Зафиксирован первичный сигнал [{a0.id}] по категории «{a0.category}».",
+                    defender_ru="Независимых повторных обращений пока нет — массовость сбоя ещё не подтверждена.",
+                    judge_ru="Одиночное живое обращение поставлено на контроль и ожидает проверки специалистом.",
+                    source="algorithmic",
+                ),
+                0.62,
+            )
+
+        # 1. ОБВИНИТЕЛЬ — доказательства единой причины
+        if scope == "campus_systemic":
+            loc_phrase = "охватывают несколько корпусов вуза"
+        else:
+            room_fmt = (
+                f"ауд. {evidence.matched_room}"
+                if evidence.matched_room and evidence.matched_room[0].isdigit()
+                else evidence.matched_room
+            )
+            loc_bits = [x for x in (evidence.matched_building, room_fmt) if x]
+            loc_phrase = f"совпадают по локации ({', '.join(loc_bits)})" if loc_bits else "сходятся по теме"
+            if evidence.recovered_locations_count > 0:
+                loc_phrase += f" (вкл. {evidence.recovered_locations_count} локаций, восстановленных из текста)"
+
+        svc_hint = f" по теме «{', '.join(evidence.shared_services[:2])}»" if evidence.shared_services else ""
+        sim_pct = round(evidence.avg_semantic_similarity * 100)
+        extra_proof = ""
+        if evidence.causal_link_ru:
+            extra_proof = " Прослеживается единая причинно-следственная связь."
+        elif evidence.date_span_days <= 1:
+            extra_proof = " Сигналы поступили синхронно."
+        prosecutor_ru = (
+            f"Все {n} обращений{svc_hint} {loc_phrase} со смысловой близостью {sim_pct}%.{extra_proof}"
+        )
+
+        # 2. ЗАЩИТНИК — активный поиск опровержений и спорных ID
+        risk_score = 0
+        objections: list[str] = []
+        disputed_ids: list[str] = []
+
+        num_rooms = Counter(a.entities.room for a in appeals if _is_numeric_room(a.entities.room))
+        if len(num_rooms) >= 2:
+            objections.append(f"обращения относятся к разным аудиториям ({', '.join(list(num_rooms.keys())[:4])})")
+            risk_score += 2 if scope == "local" else 1
+
+        if scope == "local" and evidence.matched_room:
+            no_room = [a.id for a in appeals if not a.entities.room]
+            if 0 < len(no_room) < n:
+                objections.append(f"у {len(no_room)} из {n} обращений кабинет не указан явно")
+                if len(no_room) / n >= 0.35:
+                    risk_score += 1
+
+        if evidence.date_span_days >= 4:
+            objections.append(
+                f"временной разброс составляет {evidence.date_span_days} дн. — возможны отдельные повторяющиеся эпизоды"
+            )
+            risk_score += 2 if evidence.date_span_days >= 8 else 1
+
+        dept_counts = Counter(a.department for a in appeals)
+        if len(dept_counts) >= 2:
+            main_dept = dept_counts.most_common(1)[0][0]
+            alt_appeals = [a for a in appeals if a.department != main_dept]
+            objections.append(f"{len(alt_appeals)} обращ. затрагивают смежный профиль («{alt_appeals[0].department}»)")
+            if not evidence.causal_link_ru:
+                risk_score += 1
+
+        if sub_sim is not None and getattr(sub_sim, "shape", None) == (n, n) and n >= 3:
+            peer_means = sorted(
+                ((float((np.sum(sub_sim[i]) - 1.0) / (n - 1)), appeals[i].id) for i in range(n)),
+                key=lambda x: x[0],
+            )
+            outliers = [
+                aid
+                for sim_val, aid in peer_means
+                if sim_val < 0.45 or sim_val < evidence.avg_semantic_similarity - 0.16
+            ][:3]
+            if outliers:
+                disputed_ids.extend(outliers)
+                min_p = peer_means[0][0]
+                objections.append(
+                    f"заявки {', '.join(outliers[:2])} слабее связаны с ядром по формулировке (сходство {round(min_p * 100)}%)"
+                )
+                risk_score += 2 if min_p < 0.36 else 1
+
+        if not objections and n == 2:
+            objections.append("выборка мала (2 сигнала) — нельзя полностью исключить случайное совпадение во времени")
+            if evidence.avg_semantic_similarity < 0.65:
+                risk_score += 1
+
+        if objections:
+            defender_ru = "Однако " + "; ".join(objections) + "."
+        else:
+            defender_ru = (
+                "Проверены локации, даты и семантика всех обращений: "
+                "конфликтов аудиторий, разрывов по времени и чужеродных заявок не обнаружено."
+            )
+
+        # 3. СУДЬЯ — калибровка уверенности и итоговый вердикт
+        conf = 0.50 + evidence.avg_semantic_similarity * 0.40 + min(0.12, n * 0.008)
+        if evidence.matched_room and len(num_rooms) <= 1 and evidence.date_span_days <= 3:
+            conf += 0.05
+        if evidence.causal_link_ru:
+            conf += 0.04
+        conf -= risk_score * 0.055
+        conf = round(min(0.97, max(0.46, conf)), 3)
+
+        verdict: Literal["confirmed", "partial", "needs_review"]
+        if risk_score == 0 or (risk_score == 1 and conf >= 0.76 and not disputed_ids):
+            verdict = "confirmed"
+            judge_ru = (
+                "Гипотеза подтверждена: совпадение локации, сроков и симптомов указывает на единую причину. "
+                "Рекомендуется передать в профильную службу."
+            )
+        elif risk_score <= 2 and conf >= 0.60:
+            verdict = "partial"
+            judge_ru = (
+                f"Гипотеза частично подтверждена: основное ядро инцидента едино, но крайние обращения ({', '.join(disputed_ids)}) стоит проверить оператору."
+                if disputed_ids
+                else "Гипотеза частично подтверждена: общая причина вероятна, но из-за разброса признаков рекомендуется проверка специалистом."
+            )
+        else:
+            verdict = "needs_review"
+            judge_ru = (
+                f"Требуется ручная проверка: аргументы Защитника весомы — проверьте спорные обращения ({', '.join(disputed_ids)}) перед отправкой в службу."
+                if disputed_ids
+                else "Требуется ручная проверка: неоднородность обращений высока, возможна склейка разных эпизодов."
+            )
+
+        return (
+            ProblemTribunal(
+                verdict=verdict,
+                prosecutor_ru=prosecutor_ru,
+                defender_ru=defender_ru,
+                judge_ru=judge_ru,
+                disputed_appeal_ids=disputed_ids,
+                source="algorithmic",
+            ),
+            conf,
         )

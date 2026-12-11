@@ -41,6 +41,7 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
     incidentTitle: string | null;
     incidentCount: number;
     maskedText: string;
+    statusNotice: string;
   } | null>(null);
 
   const handleUpload = async (e: React.FormEvent) => {
@@ -96,6 +97,7 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
           : null,
         incidentCount: out.matched_incident ? out.matched_incident.appeals_count : 1,
         maskedText: out.appeal.text_masked,
+        statusNotice: out.status_notice || '',
       });
       setLiveText('');
       await onLiveAdded();
@@ -108,7 +110,7 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <section className="rounded-xl border border-paper-200 bg-white p-5">
+      <section className="min-w-0 rounded-xl border border-paper-200 bg-white p-5">
         <h2 className="font-display text-base font-bold text-ink-950">Загрузить новый CSV-набор</h2>
         <p className="mt-0.5 text-xs text-ink-500">
           Автоопределение UTF-8 / Windows-1251, разделителей «,» / «;» и названий колонок
@@ -213,7 +215,7 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
         )}
       </section>
 
-      <section className="rounded-xl border border-paper-200 bg-white p-5">
+      <section className="min-w-0 rounded-xl border border-paper-200 bg-white p-5">
         <h2 className="font-display text-base font-bold text-ink-950">Живая подача обращения</h2>
         <p className="mt-0.5 text-xs text-ink-500">
           Работает по тому же пайплайну, что и Telegram-бот @MegaMozgQ_bot: скрывает ПДн и сразу обновляет дашборд
@@ -247,14 +249,14 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
               value={liveBuilding}
               onChange={(e) => setLiveBuilding(e.target.value)}
               placeholder="Корпус (необязательно)"
-              className="rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
             <input
               type="text"
               value={liveRoom}
               onChange={(e) => setLiveRoom(e.target.value)}
               placeholder="Аудитория (необязательно)"
-              className="rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-xs focus:border-ink-900 focus:bg-white focus:outline-none"
             />
           </div>
 
@@ -276,6 +278,11 @@ export const UploadAndLiveTab: React.FC<Props> = ({ onAnalysisReady, onLiveAdded
             <div className="mt-1 text-ink-700">
               <strong>Щит ПДн (скрыто {liveResult.piiCount}):</strong> {liveResult.maskedText}
             </div>
+            {liveResult.statusNotice && (
+              <div className="mt-2 rounded-md border border-paper-200 bg-white px-2.5 py-2 font-medium text-ink-950">
+                {liveResult.statusNotice}
+              </div>
+            )}
             <div className="mt-1.5 font-medium text-signal-600">
               {liveResult.incidentTitle
                 ? `Привязано: ${liveResult.incidentTitle} (теперь ${liveResult.incidentCount} обращ.)`

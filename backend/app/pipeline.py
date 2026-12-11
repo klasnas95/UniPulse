@@ -71,15 +71,7 @@ class UniPulsePipeline:
 
         # Адаптивная унификация корпусов (если CSV использует полные адреса ЧГУ вроде «Учебный корпус №2, ул. А. Шерипова, 32»)
         csv_buildings = {rec.get("building", "").strip() for rec in raw_records if rec.get("building", "").strip()}
-        bldg_aliases: dict[str, str] = {}
-        for cb in csv_buildings:
-            cbl = cb.lower()
-            if "корпус №1" in cbl or "корпус 1" in cbl:
-                bldg_aliases["Корпус 1"] = cb
-            if "корпус №2" in cbl or "корпус 2" in cbl:
-                bldg_aliases["Корпус 2"] = cb
-            if "общежити" in cbl:
-                bldg_aliases["Общежитие №1"] = cb
+        bldg_aliases = _build_building_aliases(csv_buildings)
 
         for rec in raw_records:
             masked, matches = self.pii_shield.redact(rec["text"], use_ner=use_ner)
@@ -151,6 +143,7 @@ class UniPulsePipeline:
                     department=dept_name,
                     category=cat_name,
                     dept_obj=dept_obj,
+                    sub_sim=cluster.get("sub_sim"),
                 )
             else:
                 card = build_extractive_card(
@@ -161,6 +154,7 @@ class UniPulsePipeline:
                     department=dept_name,
                     category=cat_name,
                     dept_obj=dept_obj,
+                    sub_sim=cluster.get("sub_sim"),
                 )
             return card
 
@@ -244,6 +238,16 @@ class UniPulsePipeline:
             csv_building=payload.building,
             csv_room=payload.room,
         )
+        known_buildings = {
+            b
+            for b in (
+                [a.entities.building for a in result.appeals if a.entities.building]
+                + [c.building for c in result.incidents if c.building]
+            )
+        }
+        bldg_aliases = _build_building_aliases(known_buildings)
+        if entities.building in bldg_aliases:
+            entities.building = bldg_aliases[entities.building]
 
         appeal = AppealRecord(
             id=new_id,
@@ -320,6 +324,12 @@ class UniPulsePipeline:
             matched_card.priority_score = round(min(100.0, matched_card.priority_score + 2.5), 1)
             if appeal.entities.building_source == "text" or appeal.entities.room_source == "text":
                 matched_card.evidence.recovered_locations_count += 1
+            c_appeals = [a for a in result.appeals if a.incident_id == matched_card.incident_id]
+            if len(c_appeals) >= 2:
+                c_vecs = self.embedder.encode([a.text_masked for a in c_appeals], task="cluster")
+                matched_card.tribunal, matched_card.confidence = IncidentClusterer.build_tribunal(
+                    c_appeals, np.matmul(c_vecs, c_vecs.T), matched_card.scope, matched_card.evidence
+                )
         else:
             # Проверяем, не совпадает ли с кем-то из singletons → тогда рождается новый инцидент!
             partner = self._find_singleton_match(appeal, new_vec, result.singletons)
@@ -338,6 +348,7 @@ class UniPulsePipeline:
                     department=appeal.department,
                     category=appeal.category,
                     dept_obj=dept_obj,
+                    sub_sim=sim_mat,
                 )
                 new_card.updated_at = now_iso
                 new_card.is_live_updated = True
@@ -470,6 +481,19 @@ class UniPulsePipeline:
             ),
             departments=departments,
         )
+
+
+def _build_building_aliases(known_buildings: set[str]) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for cb in known_buildings:
+        cbl = cb.lower()
+        if "корпус №1" in cbl or "корпус 1" in cbl:
+            aliases["Корпус 1"] = cb
+        if "корпус №2" in cbl or "корпус 2" in cbl:
+            aliases["Корпус 2"] = cb
+        if "общежити" in cbl and ("яшина" in cbl or "ул." in cbl):
+            aliases["Общежитие №1"] = cb
+    return aliases
 
 
 def _services_to_causal(services: set[str]) -> set[str]:

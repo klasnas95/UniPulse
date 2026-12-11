@@ -7,13 +7,14 @@ import {
   Gauge,
   Link2,
   Loader2,
+  Lock,
   Plus,
   Search,
   Settings,
-  Sparkles,
   Upload,
 } from 'lucide-react';
 import { api } from './api';
+import { AdminCabinetTab } from './components/AdminCabinetTab';
 import { AnalystChatTab } from './components/AnalystChatTab';
 import { CampusHeatmap } from './components/CampusHeatmap';
 import { EvalLabTab } from './components/EvalLabTab';
@@ -24,7 +25,7 @@ import { SettingsTab } from './components/SettingsTab';
 import { UploadAndLiveTab } from './components/UploadAndLiveTab';
 import type { AnalysisResult, IncidentCard } from './types';
 
-type TabId = 'pulse' | 'analyst' | 'upload' | 'eval' | 'settings';
+type TabId = 'pulse' | 'admin' | 'analyst' | 'upload' | 'eval' | 'settings';
 type SortMode = 'newest' | 'count' | 'priority';
 
 const SEV_DOT: Record<IncidentCard['severity'], string> = {
@@ -38,12 +39,22 @@ const STATUS_SHORT: Record<IncidentCard['status'], string> = {
   new: 'проверка',
   confirmed: 'подтверждено',
   routed: 'передано',
+  in_progress: 'решается',
+  resolved: 'решена',
   rejected: 'отклонено',
 };
 
 function getInitialTab(): TabId {
+  if (window.location.pathname.startsWith('/admin')) return 'admin';
   const param = new URLSearchParams(window.location.search).get('tab');
-  if (param === 'pulse' || param === 'analyst' || param === 'upload' || param === 'eval' || param === 'settings') {
+  if (
+    param === 'pulse' ||
+    param === 'admin' ||
+    param === 'analyst' ||
+    param === 'upload' ||
+    param === 'eval' ||
+    param === 'settings'
+  ) {
     return param;
   }
   return 'pulse';
@@ -53,7 +64,6 @@ export function App() {
   const [tab, setTab] = useState<TabId>(getInitialTab);
   const [data, setData] = useState<AnalysisResult | null>(null);
   const [loading, setLoading] = useState(true);
-  const [enrichingAll, setEnrichingAll] = useState(false);
   const [linkingCausal, setLinkingCausal] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +74,9 @@ export function App() {
   const [buildingFilter, setBuildingFilter] = useState('ALL');
   const [sevFilter, setSevFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState<SortMode>('newest');
-  const [showSingletons, setShowSingletons] = useState(false);
+  const [showAppealsRegistry, setShowAppealsRegistry] = useState(false);
+  const [registryMode, setRegistryMode] = useState<'all' | 'singletons'>('all');
+  const [registryLimit, setRegistryLimit] = useState(30);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const lastTotalRef = useRef<number | null>(null);
   const lastVersionRef = useRef<string | null>(null);
@@ -130,7 +142,7 @@ export function App() {
       } catch {
         // ignore transient network hiccup
       }
-    }, 6000);
+    }, 4000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -155,7 +167,12 @@ export function App() {
       if (!q) return true;
       const hay =
         `${c.incident_id} ${c.title} ${c.summary} ${c.department} ${c.building || ''} ${c.room || ''}`.toLowerCase();
-      return hay.includes(q);
+      if (hay.includes(q)) return true;
+      return c.appeal_ids.some((aid) => {
+        if (aid.toLowerCase().includes(q)) return true;
+        const ap = appealsById.get(aid);
+        return ap ? ap.text_masked.toLowerCase().includes(q) : false;
+      });
     });
 
     const sorted = [...list];
@@ -175,7 +192,30 @@ export function App() {
       sorted.sort((a, b) => b.priority_score - a.priority_score || b.appeals_count - a.appeals_count);
     }
     return sorted;
-  }, [data, search, deptFilter, buildingFilter, sevFilter, sortBy]);
+  }, [data, appealsById, search, deptFilter, buildingFilter, sevFilter, sortBy]);
+
+  useEffect(() => {
+    if (search.trim()) {
+      setShowAppealsRegistry(true);
+    }
+  }, [search]);
+
+  const filteredRegistryAppeals = useMemo(() => {
+    if (!data) return [];
+    const base = registryMode === 'singletons' ? data.singletons : data.appeals;
+    const q = search.trim().toLowerCase();
+    return base.filter((a) => {
+      if (deptFilter !== 'ALL' && a.department !== deptFilter) return false;
+      if (buildingFilter !== 'ALL') {
+        const b = a.entities.building || 'Весь вуз / не указан';
+        if (b !== buildingFilter) return false;
+      }
+      if (!q) return true;
+      const hay =
+        `${a.id} ${a.date} ${a.department} ${a.incident_id || ''} ${a.entities.building || ''} ${a.entities.room || ''} ${a.text_masked}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [data, registryMode, search, deptFilter, buildingFilter]);
 
   const activeIncident = useMemo(() => {
     if (!filteredIncidents.length) return null;
@@ -197,7 +237,14 @@ export function App() {
 
   const handleUpdateIncident = async (
     incidentId: string,
-    payload: { status?: IncidentCard['status']; department?: string; operator_note?: string },
+    payload: {
+      status?: IncidentCard['status'];
+      department?: string;
+      operator_note?: string;
+      resolution_eta?: string;
+      public_status_message?: string;
+      updated_by?: string;
+    },
   ) => {
     const updated = await api.updateIncident(incidentId, payload);
     setData((prev) =>
@@ -208,34 +255,13 @@ export function App() {
           }
         : prev,
     );
-    showToast(`Карточка ${incidentId} обновлена`);
-  };
-
-  const handleEnrichOne = async (incidentId: string) => {
-    const updated = await api.enrichIncident(incidentId);
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            summary: { ...prev.summary, llm_mode_used: updated.generation_mode },
-            incidents: prev.incidents.map((c) => (c.incident_id === incidentId ? updated : c)),
-          }
-        : prev,
-    );
-    showToast(`ИИ (${updated.generation_mode}) обновил разбор ${incidentId}`);
-  };
-
-  const handleEnrichAll = async () => {
-    setEnrichingAll(true);
-    try {
-      const updated = await api.enrichTopIncidents(6);
-      setData(updated);
-      showToast(`Топ-6 карточек разобраны через ${updated.summary.llm_mode_used}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Ошибка ИИ-разбора');
-    } finally {
-      setEnrichingAll(false);
-    }
+    const label =
+      payload.status === 'in_progress'
+        ? `Статус ${incidentId}: Решается${payload.resolution_eta ? ` (до ${payload.resolution_eta})` : ''}`
+        : payload.status === 'resolved'
+          ? `Статус ${incidentId}: Решена`
+          : `Карточка ${incidentId} обновлена`;
+    showToast(label);
   };
 
   const handleDeepCausalLink = async () => {
@@ -257,30 +283,17 @@ export function App() {
     }
   };
 
-  const handleDetach = async (incidentId: string, appealId: string) => {
-    const updated = await api.detachAppeal(incidentId, appealId);
-    setData(updated);
-    showToast(`Обращение ${appealId} откреплено`);
-  };
-
-  const handleMerge = async (sourceId: string, targetId: string) => {
-    const updated = await api.mergeIncidents(sourceId, targetId);
-    setData(updated);
-    setSelectedId(targetId);
-    showToast(`Карточка ${sourceId} объединена с ${targetId}`);
-  };
-
   return (
-    <div className="min-h-screen bg-paper-50 pb-24 text-ink-900 lg:pb-12">
+    <div className="min-h-screen overflow-x-clip bg-paper-50 pb-24 text-ink-900 lg:pb-12">
       {/* Строгая минималистичная шапка */}
       <header className="sticky top-0 z-30 border-b border-paper-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
           <button
             type="button"
             onClick={() => setTab('pulse')}
-            className="flex items-center gap-2.5 text-left"
+            className="flex min-w-0 items-center gap-2 text-left sm:gap-2.5"
           >
-            <svg viewBox="0 0 28 28" className="h-7 w-7" aria-hidden="true">
+            <svg viewBox="0 0 28 28" className="h-7 w-7 shrink-0" aria-hidden="true">
               <rect width="28" height="28" rx="6" fill="#071A20" />
               <polyline
                 points="4,15 9,15 11.5,8 15,20 18,12 20,15 24,15"
@@ -291,7 +304,7 @@ export function App() {
                 strokeLinejoin="round"
               />
             </svg>
-            <div className="leading-none">
+            <div className="truncate leading-none">
               <span className="font-display text-base font-bold text-ink-950">UniPulse</span>
               <span className="ml-2 hidden font-mono text-[11px] text-ink-400 sm:inline">
                 ЧГУ им. А.А. Кадырова
@@ -299,7 +312,7 @@ export function App() {
             </div>
           </button>
 
-          {/* Строгие вкладки с подчёркиванием */}
+          {/* Основные пользовательские вкладки */}
           <nav className="hidden h-full items-stretch gap-1 lg:flex">
             <TopTab active={tab === 'pulse'} onClick={() => setTab('pulse')} label="Пульс" />
             <TopTab active={tab === 'analyst'} onClick={() => setTab('analyst')} label="ИИ-Аналитик" />
@@ -308,7 +321,7 @@ export function App() {
             <TopTab active={tab === 'settings'} onClick={() => setTab('settings')} label="Настройки" />
           </nav>
 
-          {/* Действия справа */}
+          {/* Действия справа + отдельная кнопка Админ-панели */}
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
@@ -320,50 +333,52 @@ export function App() {
               <span className="hidden sm:inline">Сообщить о сбое</span>
             </button>
             {data && tab === 'pulse' && (
-              <>
-                <button
-                  type="button"
-                  disabled={linkingCausal}
-                  onClick={handleDeepCausalLink}
-                  title="Найти причинно-следственные связи между обращениями через ИИ"
-                  className="hidden min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50 xl:inline-flex"
-                >
-                  {linkingCausal ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-signal-500" />
-                  ) : (
-                    <Link2 className="h-3.5 w-3.5 text-signal-500" />
-                  )}
-                  Связи ИИ
-                </button>
-                <button
-                  type="button"
-                  disabled={enrichingAll}
-                  onClick={handleEnrichAll}
-                  className="hidden min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-ink-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-ink-800 disabled:opacity-50 md:inline-flex"
-                >
-                  {enrichingAll ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-300" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5 text-teal-300" />
-                  )}
-                  ИИ-разбор
-                </button>
-              </>
+              <button
+                type="button"
+                disabled={linkingCausal}
+                onClick={handleDeepCausalLink}
+                title="Найти причинно-следственные связи между обращениями через ИИ"
+                className="hidden min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50 xl:inline-flex"
+              >
+                {linkingCausal ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-signal-500" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5 text-signal-500" />
+                )}
+                Связи ИИ
+              </button>
             )}
             <a
               href="/api/export/pdf"
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-paper-200 bg-white px-2 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 sm:gap-1.5 sm:px-2.5"
             >
               <FileText className="h-3.5 w-3.5 text-ink-500" />
               PDF
             </a>
             <a
               href="/api/export/csv"
-              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900"
+              className="hidden min-h-[34px] items-center gap-1.5 rounded-lg border border-paper-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 sm:inline-flex"
             >
               <Download className="h-3.5 w-3.5 text-ink-500" />
-              <span className="hidden sm:inline">CSV</span>
+              CSV
             </a>
+
+            <div className="ml-0.5 border-l border-paper-200 pl-1.5 sm:ml-1 sm:pl-2">
+              <button
+                type="button"
+                onClick={() => setTab('admin')}
+                title="Вход в Админ-панель служб"
+                className={`inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 ${
+                  tab === 'admin'
+                    ? 'bg-ink-950 text-white'
+                    : 'border border-paper-200 bg-paper-50 text-ink-900 hover:border-ink-900 hover:bg-white'
+                }`}
+              >
+                <Lock className={`h-3.5 w-3.5 shrink-0 ${tab === 'admin' ? 'text-teal-300' : 'text-ink-500'}`} />
+                <span className="sm:hidden">Админ</span>
+                <span className="hidden sm:inline">Админ-панель</span>
+              </button>
+            </div>
           </div>
         </div>
       </header>
@@ -425,12 +440,12 @@ export function App() {
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Поиск по аудитории (305), сервису (UComplex) или тексту..."
+                  placeholder="Поиск по ID (UP-0001), аудитории (3-21), сервису (UComplex) или тексту..."
                   className="w-full rounded-lg border border-paper-200 bg-paper-50 py-2 pl-9 pr-3 text-sm focus:border-ink-900 focus:bg-white focus:outline-none"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <div className="inline-flex rounded-lg border border-paper-200 bg-paper-50 p-0.5 text-xs">
                   {(
                     [
@@ -457,7 +472,7 @@ export function App() {
                 <select
                   value={deptFilter}
                   onChange={(e) => setDeptFilter(e.target.value)}
-                  className="rounded-lg border border-paper-200 bg-white px-3 py-2 text-xs font-medium text-ink-900"
+                  className="w-full min-w-0 max-w-full truncate rounded-lg border border-paper-200 bg-white px-3 py-2 text-xs font-medium text-ink-900 sm:w-auto sm:max-w-[260px]"
                 >
                   <option value="ALL">Все службы</option>
                   {data.departments.map((d) => (
@@ -470,7 +485,7 @@ export function App() {
                 <select
                   value={sevFilter}
                   onChange={(e) => setSevFilter(e.target.value)}
-                  className="rounded-lg border border-paper-200 bg-white px-3 py-2 text-xs font-medium text-ink-900"
+                  className="w-full min-w-0 max-w-full rounded-lg border border-paper-200 bg-white px-3 py-2 text-xs font-medium text-ink-900 sm:w-auto"
                 >
                   <option value="ALL">Любой приоритет</option>
                   <option value="critical">Критические</option>
@@ -489,7 +504,7 @@ export function App() {
             ) : (
               <section className="grid items-start gap-4 lg:grid-cols-12">
                 {/* Левый реестр с тонкими линиями */}
-                <div className="overflow-hidden rounded-xl border border-paper-200 bg-white lg:col-span-4">
+                <div className="min-w-0 overflow-hidden rounded-xl border border-paper-200 bg-white lg:col-span-4">
                   <div className="flex items-center justify-between border-b border-paper-200 px-4 py-2.5 text-xs">
                     <span className="font-semibold text-ink-900">
                       Проблемы ({filteredIncidents.length})
@@ -543,8 +558,25 @@ export function App() {
                                   LIVE
                                 </span>
                               )}
-                              <span className={isSelected ? 'text-white/45' : 'text-ink-400'}>
+                              <span
+                                className={
+                                  inc.status === 'in_progress'
+                                    ? isSelected
+                                      ? 'text-amber-300'
+                                      : 'font-semibold text-signal-warn'
+                                    : inc.status === 'resolved'
+                                      ? isSelected
+                                        ? 'text-teal-300'
+                                        : 'font-semibold text-signal-600'
+                                      : isSelected
+                                        ? 'text-white/45'
+                                        : 'text-ink-400'
+                                }
+                              >
                                 · {STATUS_SHORT[inc.status]}
+                                {inc.status === 'in_progress' && inc.resolution_eta
+                                  ? ` (${inc.resolution_eta})`
+                                  : ''}
                               </span>
                             </div>
 
@@ -576,67 +608,138 @@ export function App() {
                 </div>
 
                 {/* Правая рабочая область — Досье выбранной проблемы */}
-                <div className="lg:sticky lg:top-20 lg:col-span-8">
+                <div className="min-w-0 lg:sticky lg:top-20 lg:col-span-8">
                   {activeIncident && (
                     <IncidentInspector
                       card={activeIncident}
                       allAppealsById={appealsById}
                       departments={data.departments}
-                      otherIncidents={data.incidents.filter(
-                        (x) => x.incident_id !== activeIncident.incident_id,
-                      )}
-                      onUpdate={handleUpdateIncident}
-                      onEnrich={handleEnrichOne}
-                      onDetach={handleDetach}
-                      onMerge={handleMerge}
                     />
                   )}
                 </div>
               </section>
             )}
 
-            {/* Единичные сигналы */}
-            <section className="rounded-xl border border-paper-200 bg-white">
-              <div className="flex items-center justify-between gap-2 px-5 py-3.5">
-                <div>
+            {/* Реестр всех исходных обращений из CSV + Единичные сигналы */}
+            <section className="overflow-hidden rounded-xl border border-paper-200 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                <div className="min-w-0">
                   <h2 className="font-display text-sm font-semibold text-ink-900">
-                    Единичные сигналы ({data.singletons.length})
+                    Реестр обращений ({filteredRegistryAppeals.length} из {data.appeals.length})
                   </h2>
-                  <p className="text-xs text-ink-400">
-                    Не объединяются искусственно при отсутствии системного совпадения
+                  <p className="truncate text-xs text-ink-400">
+                    Файл {data.dataset_name} · сгруппировано {data.summary.grouped_appeals_count}, одиночных {data.singletons.length}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowSingletons((v) => !v)}
-                  className="rounded-lg border border-paper-200 px-3 py-1.5 text-xs font-medium text-ink-900 hover:border-ink-900"
-                >
-                  {showSingletons ? 'Свернуть' : 'Показать'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-paper-200 bg-paper-50 p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegistryMode('all');
+                        setRegistryLimit(30);
+                        setShowAppealsRegistry(true);
+                      }}
+                      className={`rounded-md px-2.5 py-1 font-medium transition ${
+                        registryMode === 'all' ? 'bg-ink-950 text-white' : 'text-ink-600 hover:text-ink-950'
+                      }`}
+                    >
+                      Все ({data.appeals.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegistryMode('singletons');
+                        setRegistryLimit(30);
+                        setShowAppealsRegistry(true);
+                      }}
+                      className={`rounded-md px-2.5 py-1 font-medium transition ${
+                        registryMode === 'singletons' ? 'bg-ink-950 text-white' : 'text-ink-600 hover:text-ink-950'
+                      }`}
+                    >
+                      Одиночные ({data.singletons.length})
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAppealsRegistry((v) => !v)}
+                    className="rounded-lg border border-paper-200 px-3 py-1.5 text-xs font-medium text-ink-900 hover:border-ink-900"
+                  >
+                    {showAppealsRegistry ? 'Свернуть' : 'Показать'}
+                  </button>
+                </div>
               </div>
 
-              {showSingletons && (
-                <div className="max-h-72 divide-y divide-paper-100 overflow-y-auto border-t border-paper-200 px-5">
-                  {data.singletons.map((s) => (
-                    <div key={s.id} className="py-2.5 text-xs">
-                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-400">
-                        <span className="font-semibold text-ink-900">{s.id}</span>
-                        <span>{s.date}</span>
-                        <span className="font-sans text-signal-600">{s.department}</span>
-                        {s.entities.building && <span>{s.entities.building}</span>}
-                        {s.entities.room && <span>ауд. {s.entities.room}</span>}
-                      </div>
-                      <p className="mt-1 text-ink-800">{s.text_masked}</p>
+              {showAppealsRegistry && (
+                <div className="border-t border-paper-200">
+                  {filteredRegistryAppeals.length === 0 ? (
+                    <div className="px-5 py-6 text-center text-xs text-ink-500">
+                      По текущим фильтрам обращений нет.
                     </div>
-                  ))}
+                  ) : (
+                    <>
+                      <div className="max-h-96 divide-y divide-paper-100 overflow-y-auto px-5">
+                        {filteredRegistryAppeals.slice(0, registryLimit).map((a) => (
+                          <div key={a.id} className="py-2.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-ink-400">
+                                <span className="font-semibold text-ink-900">{a.id}</span>
+                                <span>{a.date}</span>
+                                <span className="font-sans text-signal-600">{a.department}</span>
+                                {a.entities.building && <span className="font-sans">{a.entities.building}</span>}
+                                {a.entities.room && <span>ауд. {a.entities.room}</span>}
+                              </div>
+                              {a.incident_id ? (
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToIncident(a.incident_id!)}
+                                  className="shrink-0 rounded border border-paper-200 bg-paper-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-900 transition hover:border-ink-900"
+                                >
+                                  {a.incident_id} →
+                                </button>
+                              ) : (
+                                <span className="shrink-0 font-mono text-[10px] text-ink-400">
+                                  одиночное
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 break-words text-ink-800">{a.text_masked}</p>
+                          </div>
+                        ))}
+                      </div>
+                      {filteredRegistryAppeals.length > registryLimit && (
+                        <div className="border-t border-paper-200 px-5 py-2.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => setRegistryLimit((n) => n + 50)}
+                            className="rounded-lg border border-paper-200 bg-paper-50 px-3.5 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900"
+                          >
+                            Показать ещё 50 (показано {registryLimit} из {filteredRegistryAppeals.length})
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </section>
           </>
         )}
 
-        {!loading && data && tab === 'analyst' && (
-          <AnalystChatTab datasetName={data.dataset_name} onJumpToIncident={jumpToIncident} />
+        {!loading && data && tab === 'admin' && (
+          <AdminCabinetTab
+            incidents={data.incidents}
+            departments={data.departments}
+            onUpdate={handleUpdateIncident}
+            onJumpToIncident={jumpToIncident}
+            onBackToPulse={() => setTab('pulse')}
+          />
+        )}
+
+        {!loading && data && (
+          <div className={tab === 'analyst' ? 'block' : 'hidden'}>
+            <AnalystChatTab datasetName={data.dataset_name} onJumpToIncident={jumpToIncident} />
+          </div>
         )}
 
         {!loading && tab === 'upload' && (
@@ -659,6 +762,33 @@ export function App() {
         {!loading && tab === 'eval' && <EvalLabTab />}
 
         {!loading && tab === 'settings' && <SettingsTab onSaved={(msg) => showToast(msg)} />}
+
+        {/* Отдельный служебный подвал с отдельным входом в Админ-панель */}
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-paper-200 pt-4 text-xs text-ink-400">
+          <span>UniPulse · ЧГУ им. А.А. Кадырова</span>
+          <div className="flex items-center gap-2">
+            <a
+              href="/api/export/csv"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-paper-200 bg-white px-2.5 py-1 text-xs font-medium text-ink-700 transition hover:border-ink-900 sm:hidden"
+            >
+              <Download className="h-3.5 w-3.5" />
+              CSV
+            </a>
+            {tab !== 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('admin');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-paper-200 bg-white px-3 py-1 text-xs font-medium text-ink-800 transition hover:border-ink-900"
+              >
+                <Lock className="h-3.5 w-3.5 text-ink-500" />
+                Вход в админ-панель
+              </button>
+            )}
+          </div>
+        </footer>
       </main>
 
       <ReportIncidentModal
@@ -675,7 +805,7 @@ export function App() {
         onJumpToIncident={jumpToIncident}
       />
 
-      {/* Минималистичная мобильная панель внизу экрана */}
+      {/* Минималистичная мобильная панель внизу экрана (5 основных разделов) */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-paper-200 bg-white/95 px-1 pb-[max(0.4rem,env(safe-area-inset-bottom))] pt-1 backdrop-blur lg:hidden">
         <div className="grid grid-cols-5">
           <MobileTab active={tab === 'pulse'} onClick={() => setTab('pulse')} icon={<Activity className="h-4 w-4" />} label="Пульс" />

@@ -224,3 +224,137 @@ def test_official_chgu_v2_dataset_quality_and_traps() -> None:
     assert inc_stipend is not None and inc_stipend.appeals_count >= 22
     assert "бухгалтер" in inc_stipend.department.lower()
     assert inc_mathelp is not None and "воспитательн" in inc_mathelp.department.lower()
+
+
+def test_problem_tribunal_detects_outlier_and_filters_hallucinations() -> None:
+    """Проверяет «Суд над проблемой»: поиск спорных ID Защитником и фильтрацию выдуманных ID от LLM."""
+    import numpy as np
+    from backend.app.clusterer import IncidentClusterer
+    from backend.app.models import ClusterEvidence, IncidentCard
+
+    appeals = [
+        AppealRecord(id="UP-0001", date="2026-12-01", text_masked="В ауд. 3-21 нет интернета", department="Отдел ИТ"),
+        AppealRecord(id="UP-0002", date="2026-12-01", text_masked="В 3-21 не работает сеть и Wi-Fi", department="Отдел ИТ"),
+        AppealRecord(id="UP-0003", date="2026-12-09", text_masked="Сломалась защёлка на окне в холле", department="АХЧ"),
+    ]
+    sub_sim = np.array(
+        [
+            [1.0, 0.88, 0.25],
+            [0.88, 1.0, 0.27],
+            [0.25, 0.27, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    ev = ClusterEvidence(
+        avg_semantic_similarity=0.467,
+        min_semantic_similarity=0.25,
+        matched_building="Корпус 1",
+        matched_room="3-21",
+        date_span_days=8,
+        shared_services=["Интернет / Сеть"],
+    )
+    tribunal, conf = IncidentClusterer.build_tribunal(appeals, sub_sim, "local", ev)
+    assert tribunal.prosecutor_ru
+    assert tribunal.defender_ru
+    assert tribunal.judge_ru
+    assert "UP-0003" in tribunal.disputed_appeal_ids
+    assert tribunal.verdict in {"partial", "needs_review"}
+    assert 0.46 <= conf <= 0.97
+
+    # Проверяем, что LLM-суд из 3 ролей отсекает выдуманные ID и сохраняет реальные
+    llm = LLMService(
+        LLMSettings(
+            provider="cloud_api",
+            cloud_api_base_url="http://mock",
+            cloud_api_key="mock",
+            auto_fallback=False,
+        )
+    )
+
+    def _fake_chat(provider: str, sys_p: str, usr_p: str, max_tokens: int = 350) -> str:
+        if "Судья" in sys_p:
+            return (
+                '{"verdict": "partial", "judge_ru": "Ядро подтверждено, UP-0003 стоит открепить.", '
+                '"confidence": 0.78, "disputed_appeal_ids": ["UP-0003", "FAKE-9999"]}'
+            )
+        if "Обвинитель" in sys_p:
+            return "Обращения UP-0001 и UP-0002 касаются сбоя сети в 3-21."
+        return "Однако UP-0003 относится к окну и другому отделу (АХЧ)."
+
+    llm._chat_complete = _fake_chat  # type: ignore[method-assign]
+    card = IncidentCard(
+        incident_id="INC-99",
+        title="Сбой сети в 3-21",
+        summary="Тестовая сводка",
+        department="Отдел ИТ",
+        category="Сеть",
+        recommended_action="Проверить роутер",
+        next_step="Передать в ИТ",
+        date_first="2026-12-01",
+        date_last="2026-12-09",
+        appeal_ids=["UP-0001", "UP-0002", "UP-0003"],
+        appeals_count=3,
+        evidence=ev,
+    )
+    ai_tribunal, ai_conf = llm.run_problem_tribunal(card, appeals, sub_sim=sub_sim)
+    assert ai_tribunal.source.startswith("3-agents:")
+    assert ai_tribunal.verdict == "partial"
+    assert ai_tribunal.disputed_appeal_ids == ["UP-0003"]
+    assert ai_conf == 0.78
+
+
+def test_typo_resilience_and_live_building_aliases_on_chgu_v2() -> None:
+    """Проверяет устойчивость маршрутизации, извлечения локаций и живой связки к опечаткам пользователя."""
+    depts = load_departments_csv(DATA_DIR / "UniPulse_CHGU_departments_v2.csv")
+    records, meta = load_appeals_csv(DATA_DIR / "UniPulse_CHGU_appeals_v2.csv")
+    pipeline = UniPulsePipeline(LLMSettings(provider="extractive_fallback", pii_ner_model=""))
+    res = pipeline.analyze(records, depts, "UniPulse_CHGU_appeals_v2.csv", meta, use_llm=False, use_ner=False)
+
+    # 1. Опечатки в адресе, формате аудитории и сервисе
+    out1 = pipeline.ingest_live_appeal(
+        res.model_copy(deep=True),
+        LiveAppealInput(text="в кабинете 3.21 на дудавеа не работает интренет и вай фай", channel="telegram"),
+    )
+    assert out1["appeal"].entities.room == "3-21"
+    assert out1["appeal"].entities.building == "Учебный корпус, б-р Дудаева, 17"
+    assert "телекоммуникац" in out1["appeal"].department.lower()
+    assert out1["matched_incident"] is not None and out1["matched_incident"].room == "3-21"
+
+    # 2. Унификация короткого названия корпуса («во втором корпусе» -> официальный адрес ЧГУ) + опечатки
+    out2 = pipeline.ingest_live_appeal(
+        res.model_copy(deep=True),
+        LiveAppealInput(text="предлагаю паставить зарядные станцыи для телефонов во втором корпусе", channel="miniapp"),
+    )
+    assert out2["appeal"].entities.building == "Учебный корпус №2, ул. А. Шерипова, 32"
+    assert "воспитательн" in out2["appeal"].department.lower()
+
+    # 3. Столовая с опечатками и растянутое приветствие не создают ложную заявку
+    out3 = pipeline.ingest_live_appeal(
+        res.model_copy(deep=True),
+        LiveAppealInput(text="в сталовой на дудаева агромная очередь и тирминал не работает", channel="web"),
+    )
+    assert "питания" in out3["appeal"].department.lower()
+    assert out3["appeal"].entities.building == "Столовая, б-р Дудаева, 17"
+
+    assert LLMService._is_smalltalk_or_greeting("приветтт!!") is True
+
+
+def test_local_first_fallback_order_and_manual_switch() -> None:
+    """Проверяет приоритет: сначала локальная Strata, при недоступности -> Cloud API -> offline."""
+    cfg_local = LLMSettings(
+        provider="strata_local",
+        strata_api_base_url="http://127.0.0.1:1/v1",
+        cloud_api_base_url="http://mock-cloud/v1",
+        cloud_api_key="mock-key",
+        auto_fallback=True,
+    )
+    svc = LLMService(cfg_local)
+    assert svc._provider_fallback_order() == ["strata_local", "cloud_api", "extractive_fallback"]
+
+    # Ручное переключение на облачный API сохраняет обратный резерв
+    svc.update_settings(cfg_local.model_copy(update={"provider": "cloud_api"}))
+    assert svc._provider_fallback_order() == ["cloud_api", "strata_local", "extractive_fallback"]
+
+    # При выключенном авто-резерве облако не вызывается
+    svc.update_settings(cfg_local.model_copy(update={"provider": "strata_local", "auto_fallback": False}))
+    assert svc._provider_fallback_order() == ["strata_local", "extractive_fallback"]

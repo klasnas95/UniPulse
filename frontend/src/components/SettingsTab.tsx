@@ -5,14 +5,14 @@ import type { LLMProvider, LLMSettingsPublic } from '../types';
 
 const PROVIDERS: { id: LLMProvider; title: string; desc: string }[] = [
   {
-    id: 'cloud_api',
-    title: 'Облачный API',
-    desc: 'Основной режим: любой OpenAI-совместимый API (ClaudeHub, OpenRouter, DeepSeek).',
-  },
-  {
     id: 'strata_local',
     title: 'Локальная Strata (ПК)',
-    desc: 'Запасной режим на локальной RTX 3080 Ti (152-ФЗ — данные не уходят наружу).',
+    desc: 'Приоритетный режим на ПК (152-ФЗ — данные не уходят наружу). Если не запущена — автопереход на API.',
+  },
+  {
+    id: 'cloud_api',
+    title: 'Облачный API',
+    desc: 'Автоматический резерв №1 (или ручной основной режим): ClaudeHub, OpenRouter, DeepSeek.',
   },
   {
     id: 'embedded_local',
@@ -227,8 +227,8 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
       </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="space-y-3 rounded-xl border border-paper-200 bg-white p-5">
-          <h3 className="font-display text-sm font-bold text-ink-950">Облачный API</h3>
+        <section className="min-w-0 space-y-3 rounded-xl border border-paper-200 bg-white p-5">
+          <h3 className="font-display text-sm font-bold text-ink-950">Облачный API (авто-резерв)</h3>
           <Field label="Base URL">
             <input
               type="text"
@@ -280,9 +280,9 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
           </div>
         </section>
 
-        <section className="space-y-3 rounded-xl border border-paper-200 bg-white p-5">
+        <section className="min-w-0 space-y-3 rounded-xl border border-paper-200 bg-white p-5">
           <h3 className="font-display text-sm font-bold text-ink-950">
-            Локальная Strata на ПК (запасной №1)
+            Локальная Strata на ПК (приоритет №1)
           </h3>
           <Field label="Base URL (обновите порт, если он сменится после перезагрузки ПК)">
             <input
@@ -344,7 +344,7 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
             <select
               value={cfg.embedding_model}
               onChange={(e) => setCfg({ ...cfg, embedding_model: e.target.value })}
-              className="w-full rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs"
+              className="w-full min-w-0 max-w-full truncate rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 font-mono text-xs"
             >
               <option value="sergeyzh/rubert-mini-frida">
                 sergeyzh/rubert-mini-frida (быстрая, 129 МБ)
@@ -361,7 +361,7 @@ export const SettingsTab: React.FC<{ onSaved: (msg: string) => void }> = ({ onSa
             onChange={(e) => setCfg({ ...cfg, auto_fallback: e.target.checked })}
             className="h-4 w-4 rounded accent-signal-500"
           />
-          <span>Авто-резерв: при сбое облачного API пробовать Strata, затем автономный режим</span>
+          <span>Авто-резерв: если локальная Strata не подключена, автоматически пробовать Облачный API, затем автономный режим</span>
         </label>
 
         <button

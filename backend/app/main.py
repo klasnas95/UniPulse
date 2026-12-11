@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
@@ -16,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import FRONTEND_DIST_DIR
 from .exporter import export_executive_pdf, export_incidents_csv, export_result_json
 from .models import (
+    AdminChatPostRequest,
     AnalystChatRequest,
     BotSupportRequest,
     DetachAppealRequest,
@@ -67,6 +69,7 @@ def health() -> dict[str, Any]:
         "embedding_model": state.config.llm.embedding_model,
         "dataset_loaded": state.result.dataset_name if state.result else None,
         "telegram_configured": bool(state.config.telegram_bot_token.strip()),
+        "admin_bot_configured": bool(state.config.admin_bot_token.strip()),
     }
 
 
@@ -82,8 +85,21 @@ def get_pulse_version() -> dict[str, Any]:
     res = state.ensure_demo_loaded(use_llm=False)
     top_ts = res.incidents[0].updated_at if res.incidents else ""
     top_id = res.incidents[0].incident_id if res.incidents else ""
-    version = f"{res.dataset_name}:{res.summary.total_appeals}:{res.summary.total_incidents}:{top_id}:{top_ts}"
-    return {"version": version, "total_appeals": res.summary.total_appeals}
+    version = (
+        f"{res.dataset_name}:r{state.revision}:c{state.admin_chat_revision}:"
+        f"{res.summary.total_appeals}:{res.summary.total_incidents}:{top_id}:{top_ts}"
+    )
+    return {
+        "version": version,
+        "total_appeals": res.summary.total_appeals,
+        "admin_chat_revision": state.admin_chat_revision,
+    }
+
+
+@app.get("/api/admin-bot/events")
+def get_admin_bot_events(after: int = Query(default=0, ge=0)) -> dict[str, Any]:
+    """Лента новых живых обращений для служебного Telegram-бота айтишников."""
+    return state.get_admin_events(after_id=after)
 
 
 @app.post("/api/analyze/preset/{preset}")
@@ -139,6 +155,7 @@ def add_live_appeal(payload: LiveAppealInput) -> dict[str, Any]:
         "matched_incident": (
             outcome["matched_incident"].model_dump() if outcome["matched_incident"] else None
         ),
+        "status_notice": outcome.get("status_notice", ""),
         "created_new_incident": outcome["created_new_incident"],
         "match_score": outcome["match_score"],
         "summary": state.ensure_demo_loaded(use_llm=False).summary.model_dump(),
@@ -157,6 +174,14 @@ def update_incident(incident_id: str, action: OperatorActionRequest) -> dict[str
 def enrich_incident(incident_id: str) -> dict[str, Any]:
     try:
         return state.enrich_incident(incident_id).model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/incidents/{incident_id}/tribunal")
+def run_incident_tribunal(incident_id: str) -> dict[str, Any]:
+    try:
+        return state.run_incident_tribunal(incident_id).model_dump()
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -223,8 +248,35 @@ def test_settings(provider: str | None = Query(default=None)) -> dict[str, Any]:
     return state.pipeline.llm.test_connection(provider=provider)  # type: ignore[arg-type]
 
 
+@app.post("/api/admin/login")
+def admin_login(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Проверка пароля входа в Админ-панель (admin111 -> Кабинет 111, admin222 -> Кабинет 222)."""
+    entered = str(payload.get("password", "")).strip()
+    account = state.config.resolve_admin_account(entered)
+    if account is None:
+        raise HTTPException(status_code=401, detail="Неверный пароль администратора.")
+    return {"ok": True, **account}
+
+
+@app.get("/api/admin/chat")
+def get_admin_chat(limit: int = Query(default=100, ge=1, le=200)) -> dict[str, Any]:
+    """Общий служебный чат между кабинетами 111 и 222 (сайт + Админ Mini App + Админ-бот)."""
+    return state.get_admin_chat(limit=limit)
+
+
+@app.post("/api/admin/chat")
+def post_admin_chat(req: AdminChatPostRequest) -> dict[str, Any]:
+    """Отправка сообщения в общий служебный чат кабинетов 111 и 222."""
+    try:
+        return state.post_admin_chat(req).model_dump()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/evaluate")
-def run_evaluation(dataset: str = Query(default="holdout", pattern="^(demo|holdout)$")) -> dict[str, Any]:
+def run_evaluation(
+    dataset: str = Query(default="new_100", pattern="^(new_100|all|demo|holdout)$"),
+) -> dict[str, Any]:
     report = state.run_evaluation(dataset=dataset)
     return report.model_dump()
 

@@ -32,3 +32,5 @@ Thumbs.db
 NEW_CHAT_BRIEF.md
 skills-lock.json
 *.log
+data/.admin_bot_chats.json
+data/.admin_chat.json

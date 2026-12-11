@@ -55,6 +55,15 @@ class AppealRecord(BaseModel):
     incident_id: str | None = None
 
 
+class ProblemTribunal(BaseModel):
+    verdict: Literal["confirmed", "partial", "needs_review"] = "confirmed"
+    prosecutor_ru: str = ""
+    defender_ru: str = ""
+    judge_ru: str = ""
+    disputed_appeal_ids: list[str] = Field(default_factory=list)
+    source: str = "algorithmic"
+
+
 class ClusterEvidence(BaseModel):
     avg_semantic_similarity: float = 0.0
     min_semantic_similarity: float = 0.0
@@ -66,6 +75,9 @@ class ClusterEvidence(BaseModel):
     shared_terms: list[str] = Field(default_factory=list)
     causal_link_ru: str = ""
     explanation_ru: str = ""
+
+
+IncidentStatus = Literal["new", "confirmed", "routed", "in_progress", "resolved", "rejected"]
 
 
 class IncidentCard(BaseModel):
@@ -91,8 +103,12 @@ class IncidentCard(BaseModel):
     cited_ids: list[str] = Field(default_factory=list)
     appeals_count: int = 0
     evidence: ClusterEvidence = Field(default_factory=ClusterEvidence)
-    status: Literal["new", "confirmed", "rejected", "routed"] = "new"
+    tribunal: ProblemTribunal = Field(default_factory=ProblemTribunal)
+    status: IncidentStatus = "new"
+    resolution_eta: str = ""
+    public_status_message: str = ""
     operator_note: str = ""
+    updated_by: str = ""
     generation_mode: str = "extractive_fallback"
     hallucination_check_passed: bool = True
     pii_redacted_in_cluster: int = 0
@@ -185,6 +201,7 @@ class BotSupportResponse(BaseModel):
     cited_incident_ids: list[str] = Field(default_factory=list)
     created_appeal_id: str | None = None
     matched_incident: IncidentCard | None = None
+    status_notice: str = ""
     pii_redacted_count: int = 0
     provider_used: str
     latency_ms: int = 0
@@ -225,9 +242,28 @@ class LiveAppealInput(BaseModel):
 
 
 class OperatorActionRequest(BaseModel):
-    status: Literal["new", "confirmed", "rejected", "routed"] | None = None
+    status: IncidentStatus | None = None
     department: str | None = None
     operator_note: str | None = None
+    resolution_eta: str | None = None
+    public_status_message: str | None = None
+    updated_by: str | None = None
+
+
+class AdminChatMessage(BaseModel):
+    id: str
+    sender: Literal["111", "222"]
+    text: str
+    source: str = "web"
+    incident_id: str | None = None
+    created_at: str
+
+
+class AdminChatPostRequest(BaseModel):
+    sender: Literal["111", "222"]
+    text: str = Field(..., min_length=1, max_length=2000)
+    source: str = "web"
+    incident_id: str | None = None
 
 
 class MergeIncidentsRequest(BaseModel):

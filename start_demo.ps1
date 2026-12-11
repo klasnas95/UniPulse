@@ -23,7 +23,8 @@ Get-Process -Name "clo" -ErrorAction SilentlyContinue | Stop-Process -Force -Err
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
     $_.CommandLine -and (
         $_.CommandLine -match "backend\.app\.main:app" -or
-        $_.CommandLine -match "backend\.app\.telegram_bot"
+        $_.CommandLine -match "backend\.app\.telegram_bot" -or
+        $_.CommandLine -match "backend\.app\.admin_bot"
     )
 } | ForEach-Object {
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
@@ -48,17 +49,17 @@ try {
 } catch {}
 
 $Python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
-$Uvicorn = Join-Path $PSScriptRoot ".venv\Scripts\uvicorn.exe"
 $EnvFile = Join-Path $PSScriptRoot ".env"
 
-if (!(Test-Path $Python) -or !(Test-Path $Uvicorn)) {
-    Write-Host "[ОШИБКА] Не найдена папка .venv! Установите зависимости проекта." -ForegroundColor Red
+if (!(Test-Path $Python)) {
+    Write-Host "[ОШИБКА] Не найдена папка .venv! Запустите сначала 1_ЗАПУСТИТЬ_САЙТ.bat для настройки." -ForegroundColor Red
     exit 1
 }
 
-# Читаем сохранённый публичный URL и наличие Telegram-токена из .env
+# Читаем сохранённый публичный URL и наличие Telegram-токенов из .env
 $savedPublicUrl = ""
 $hasTgToken = $false
+$hasAdminBotToken = $false
 if (Test-Path $EnvFile) {
     foreach ($line in Get-Content $EnvFile -Encoding UTF8) {
         if ($line -match "^PUBLIC_APP_URL=(.+)$") {
@@ -67,6 +68,9 @@ if (Test-Path $EnvFile) {
         if ($line -match "^TELEGRAM_BOT_TOKEN=(.+)$" -and $Matches[1].Trim().Length -gt 10) {
             $hasTgToken = $true
         }
+        if ($line -match "^ADMIN_BOT_TOKEN=(.+)$" -and $Matches[1].Trim().Length -gt 10) {
+            $hasAdminBotToken = $true
+        }
     }
 }
 
@@ -74,8 +78,8 @@ if (Test-Path $EnvFile) {
 Write-Host "[1/4] Запуск веб-сервера UniPulse на http://127.0.0.1:$Port ..." -ForegroundColor Yellow
 $apiOutLog = Join-Path $PSScriptRoot "uvicorn.log"
 $apiErrLog = Join-Path $PSScriptRoot "uvicorn.err.log"
-$apiProc = Start-Process -FilePath $Uvicorn `
-    -ArgumentList "backend.app.main:app --host 0.0.0.0 --port $Port" `
+$apiProc = Start-Process -FilePath $Python `
+    -ArgumentList "-m uvicorn backend.app.main:app --host 0.0.0.0 --port $Port" `
     -WorkingDirectory $PSScriptRoot `
     -RedirectStandardOutput $apiOutLog `
     -RedirectStandardError $apiErrLog `
@@ -191,11 +195,33 @@ if ($hasTgToken) {
     Write-Host "[3/4] TELEGRAM_BOT_TOKEN пуст в .env — бот пропущен." -ForegroundColor DarkYellow
 }
 
+$adminBotProc = $null
+if ($hasAdminBotToken) {
+    Write-Host "[3.5/4] Запуск Админ-бота для служб и айтишников..." -ForegroundColor Yellow
+    $env:PUBLIC_APP_URL = $publicUrl
+    $env:UNIPULSE_API_URL = "http://127.0.0.1:$Port"
+    $admOutLog = Join-Path $PSScriptRoot "admin_bot.log"
+    $admErrLog = Join-Path $PSScriptRoot "admin_bot.err.log"
+    $adminBotProc = Start-Process -FilePath $Python `
+        -ArgumentList "-m backend.app.admin_bot" `
+        -WorkingDirectory $PSScriptRoot `
+        -RedirectStandardOutput $admOutLog `
+        -RedirectStandardError $admErrLog `
+        -PassThru -WindowStyle Hidden
+    Start-Sleep -Seconds 2
+    if (!$adminBotProc.HasExited) {
+        Write-Host "[OK] Админ-бот запущен (напишите ему /start для получения жалоб)." -ForegroundColor Green
+    } else {
+        Write-Host "[WARN] Админ-бот не запустился (проверьте admin_bot.err.log)." -ForegroundColor DarkYellow
+    }
+}
+
 Write-Host ""
 Write-Host "=========================================================" -ForegroundColor Green
 Write-Host "  [4/4] UniPulse ГОТОВ К РАБОТЕ!" -ForegroundColor Green
 Write-Host ""
 Write-Host "  Сайт (ПК и телефон) : $publicUrl" -ForegroundColor White
+Write-Host "  Кабинет служб       : $publicUrl/?tab=admin" -ForegroundColor White
 Write-Host "  Telegram Mini App   : $publicUrl/miniapp" -ForegroundColor White
 Write-Host "  Локально на ПК      : http://127.0.0.1:$Port" -ForegroundColor Gray
 Write-Host "  Telegram-бот        : @MegaMozgQ_bot" -ForegroundColor Cyan
@@ -209,7 +235,7 @@ try {
 } finally {
     Write-Host ""
     Write-Host "Остановка всех служб UniPulse..." -ForegroundColor Yellow
-    foreach ($p in @($botProc, $tunnelProc, $apiProc)) {
+    foreach ($p in @($adminBotProc, $botProc, $tunnelProc, $apiProc)) {
         if ($null -ne $p -and !$p.HasExited) {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
         }

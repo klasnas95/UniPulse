@@ -109,6 +109,7 @@ async def _submit_forced_appeal(text: str) -> dict:
 
 def _format_support_reply(data: dict) -> str:
     parts = [_format_markdown_to_html(data.get("reply", ""))]
+    status_notice = str(data.get("status_notice") or "").strip()
 
     if data.get("intent") == "incident_report":
         inc = data.get("matched_incident")
@@ -116,18 +117,28 @@ def _format_support_reply(data: dict) -> str:
         pii_cnt = int(data.get("pii_redacted_count") or 0)
 
         meta_lines = [f"\n✅ <b>Зафиксировано в системе ({html.escape(appeal_id)})</b>"]
+        if status_notice and status_notice not in (data.get("reply") or ""):
+            meta_lines.append(f"🛠️ <b>Статус:</b> {html.escape(status_notice)}")
         if pii_cnt > 0:
             meta_lines.append(f"🛡️ <b>Щит ПДн:</b> автоматически скрыто {pii_cnt} перс. данных")
         if inc:
+            st_lbl = ""
+            if inc.get("status") == "in_progress":
+                eta = f" (ориентир — {inc['resolution_eta']})" if inc.get("resolution_eta") else ""
+                st_lbl = f" · 🛠️ <b>решается{html.escape(eta)}</b>"
+            elif inc.get("status") == "resolved":
+                st_lbl = " · ✅ <b>решена</b>"
             meta_lines.append(
                 f"📌 <b>Карточка [{html.escape(inc['incident_id'])}]:</b> {html.escape(inc['title'])} "
-                f"(<b>{inc['appeals_count']}</b> обращ. → {html.escape(inc['department'])})"
+                f"(<b>{inc['appeals_count']}</b> обращ. → {html.escape(inc['department'])}{st_lbl})"
             )
             causal = inc.get("evidence", {}).get("causal_link_ru")
             if causal:
                 meta_lines.append(f"🧠 <i>{html.escape(causal)}</i>")
             meta_lines.append("⬆️ <i>Поднято наверх живой ленты на сайте UniPulse.</i>")
         parts.append("\n".join(meta_lines))
+    elif status_notice and status_notice not in (data.get("reply") or ""):
+        parts.append(f"\n🛠️ <b>Актуальный статус:</b> {html.escape(status_notice)}")
 
     return "\n".join(parts)[:4000]
 
@@ -135,11 +146,14 @@ def _format_support_reply(data: dict) -> str:
 def _format_forced_intake_reply(data: dict) -> str:
     appeal = data["appeal"]
     inc = data.get("matched_incident")
+    status_notice = str(data.get("status_notice") or "").strip()
     pii_cnt = appeal.get("pii_count", 0)
     lines = [
         f"✅ <b>Сообщение о сбое принято ({html.escape(appeal['id'])})</b>",
         f"🏢 <b>Служба:</b> {html.escape(appeal['department'])}",
     ]
+    if status_notice:
+        lines.append(f"🛠️ <b>Уже в работе:</b> {html.escape(status_notice)}")
     if pii_cnt > 0:
         lines.append(f"🛡️ <b>Щит ПДн:</b> скрыто {pii_cnt} перс. данных до анализа")
     if inc:

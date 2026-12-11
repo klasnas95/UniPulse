@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from .embedder import EmbeddingService
+from .entity_extractor import normalize_text_for_matching
 from .models import AppealRecord, Department
 
 
@@ -46,7 +47,7 @@ class DepartmentClassifier:
             cat_vecs_by_dept[d.name] = (cats, self.embedder.encode(cat_prompts, task="classify"))
 
         for idx, appeal in enumerate(appeals):
-            low_text = appeal.text_masked.lower()
+            low_text = normalize_text_for_matching(appeal.text_masked).lower()
             loc_text = f"{appeal.entities.building or ''} {appeal.entities.room or ''}".lower()
             full_low = f"{low_text} {loc_text}"
             services_low = " ".join(appeal.entities.services).lower()
@@ -62,7 +63,7 @@ class DepartmentClassifier:
                 kw_bonus = min(0.28, 0.095 * kw_hits)
 
                 # Доменный буст по извлечённым сущностям (например, «Общежитие №1» → DORM)
-                entity_bonus = self._entity_dept_bonus(appeal, dept, services_low)
+                entity_bonus = self._entity_dept_bonus(appeal, dept, services_low, low_text)
                 scores[d_idx] = sem + kw_bonus + entity_bonus
 
             best_idx = int(np.argmax(scores))
@@ -88,7 +89,7 @@ class DepartmentClassifier:
 
     @staticmethod
     def _enrich_for_classification(a: AppealRecord) -> str:
-        parts = [a.text_masked]
+        parts = [normalize_text_for_matching(a.text_masked)]
         if a.entities.building:
             parts.append(f"Корпус: {a.entities.building}")
         if a.entities.room:
@@ -98,9 +99,14 @@ class DepartmentClassifier:
         return " | ".join(parts)
 
     @staticmethod
-    def _entity_dept_bonus(appeal: AppealRecord, dept: Department, services_low: str) -> float:
+    def _entity_dept_bonus(
+        appeal: AppealRecord,
+        dept: Department,
+        services_low: str,
+        normalized_text_low: str | None = None,
+    ) -> float:
         dept_low = f"{dept.name} {dept.zone}".lower()
-        text_low = appeal.text_masked.lower()
+        text_low = normalized_text_low if normalized_text_low is not None else normalize_text_for_matching(appeal.text_masked).lower()
         bonus = 0.0
         b = (appeal.entities.building or "").lower()
         r = (appeal.entities.room or "").lower()
@@ -161,9 +167,12 @@ class DepartmentClassifier:
                 bonus += 0.28
         elif (
             "расписание" not in services_low
-            and any(
-                w in text_low
-                for w in ("проектор", "слайд", "презентац", "нет сигнала", "экран синий", "экран пустой", "интернет", "интерент", "сеть", "связ", "потеряли подключение", "среда разработки", "редактор кода", "ide", "компьютер", "рабочая станция", "рабочий стол")
+            and (
+                (is_ucomplex_err and bool(r and r[0].isdigit()) and "справк" not in text_low and "инициативы / среда" not in services_low)
+                or any(
+                    w in text_low
+                    for w in ("проектор", "слайд", "презентац", "нет сигнала", "экран синий", "экран пустой", "интернет", "интерент", "wi-fi", "вай-фай", "вай фай", "сеть", "связ", "роутер", "потеряли подключение", "среда разработки", "редактор кода", "ide", "компьютер", "рабочая станция", "рабочий стол")
+                )
             )
         ):
             if "телекоммуникац" in dept_low or "технического обеспечения" in dept_low:

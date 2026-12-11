@@ -40,6 +40,15 @@ export interface AppealRecord {
   incident_id: string | null;
 }
 
+export interface ProblemTribunal {
+  verdict: 'confirmed' | 'partial' | 'needs_review';
+  prosecutor_ru: string;
+  defender_ru: string;
+  judge_ru: string;
+  disputed_appeal_ids: string[];
+  source: string;
+}
+
 export interface ClusterEvidence {
   avg_semantic_similarity: number;
   min_semantic_similarity: number;
@@ -52,6 +61,14 @@ export interface ClusterEvidence {
   causal_link_ru?: string;
   explanation_ru: string;
 }
+
+export type IncidentStatus =
+  | 'new'
+  | 'confirmed'
+  | 'routed'
+  | 'in_progress'
+  | 'resolved'
+  | 'rejected';
 
 export interface IncidentCard {
   incident_id: string;
@@ -76,8 +93,12 @@ export interface IncidentCard {
   cited_ids: string[];
   appeals_count: number;
   evidence: ClusterEvidence;
-  status: 'new' | 'confirmed' | 'rejected' | 'routed';
+  tribunal?: ProblemTribunal;
+  status: IncidentStatus;
+  resolution_eta?: string;
+  public_status_message?: string;
   operator_note: string;
+  updated_by?: string;
   generation_mode: string;
   hallucination_check_passed: boolean;
   pii_redacted_in_cluster: number;
@@ -151,6 +172,23 @@ export interface AnalystChatMessage {
   content: string;
 }
 
+export type AdminId = '111' | '222';
+
+export interface AdminAccount {
+  admin_id: AdminId;
+  name: AdminId;
+  label: string;
+}
+
+export interface AdminChatMessage {
+  id: string;
+  sender: AdminId;
+  text: string;
+  source: string;
+  incident_id?: string | null;
+  created_at: string;
+}
+
 export interface AnalystChatResponse {
   answer: string;
   cited_incident_ids: string[];
@@ -164,6 +202,7 @@ export interface BotSupportResponse {
   cited_incident_ids: string[];
   created_appeal_id: string | null;
   matched_incident: IncidentCard | null;
+  status_notice?: string;
   pii_redacted_count: number;
   provider_used: string;
   latency_ms: number;

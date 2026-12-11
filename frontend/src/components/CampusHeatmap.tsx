@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { BuildingStat, DepartmentStat } from '../types';
 
 interface Props {
@@ -18,27 +18,29 @@ export const CampusHeatmap: React.FC<Props> = ({
   onSelectBuilding,
   onSelectDepartment,
 }) => {
+  const [showAllDepts, setShowAllDepts] = useState(false);
   const maxBuilding = Math.max(1, ...buildings.map((b) => b.appeals_count));
   const maxDept = Math.max(1, ...departments.map((d) => d.appeals_count));
+  const visibleDepts = showAllDepts ? departments : departments.slice(0, 7);
 
   return (
     <section className="grid gap-4 lg:grid-cols-12">
       {/* Строгая матрица корпусов ЧГУ */}
-      <div className="rounded-xl border border-paper-200 bg-white lg:col-span-7">
-        <div className="flex items-center justify-between border-b border-paper-200 px-4 py-3">
-          <h2 className="font-display text-sm font-semibold text-ink-900">
+      <div className="min-w-0 overflow-hidden rounded-xl border border-paper-200 bg-white lg:col-span-7">
+        <div className="flex items-center justify-between gap-2 border-b border-paper-200 px-4 py-3">
+          <h2 className="min-w-0 truncate font-display text-sm font-semibold text-ink-900">
             Очаги по корпусам ЧГУ
           </h2>
           {selectedBuilding !== 'ALL' ? (
             <button
               type="button"
               onClick={() => onSelectBuilding('ALL')}
-              className="text-xs font-medium text-signal-600 hover:underline"
+              className="shrink-0 text-xs font-medium text-signal-600 hover:underline"
             >
               Сбросить фильтр
             </button>
           ) : (
-            <span className="font-mono text-[11px] text-ink-400">нажмите для фильтра</span>
+            <span className="shrink-0 font-mono text-[11px] text-ink-400">нажмите для фильтра</span>
           )}
         </div>
 
@@ -51,12 +53,12 @@ export const CampusHeatmap: React.FC<Props> = ({
                 key={b.building}
                 type="button"
                 onClick={() => onSelectBuilding(active ? 'ALL' : b.building)}
-                className={`flex flex-col justify-between p-3.5 text-left transition ${
+                className={`flex min-w-0 flex-col justify-between p-3 text-left transition sm:p-3.5 ${
                   active ? 'bg-ink-900 text-white' : 'bg-white hover:bg-paper-50'
                 }`}
               >
-                <div className="flex items-start justify-between gap-1.5">
-                  <span className="text-xs font-semibold leading-snug">{b.building}</span>
+                <div className="flex min-w-0 items-start justify-between gap-1.5">
+                  <span className="min-w-0 break-words text-xs font-semibold leading-snug">{b.building}</span>
                   {b.critical_count > 0 && (
                     <span
                       className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${
@@ -100,26 +102,26 @@ export const CampusHeatmap: React.FC<Props> = ({
       </div>
 
       {/* Строгая сводка нагрузки на подразделения */}
-      <div className="rounded-xl border border-paper-200 bg-white lg:col-span-5">
-        <div className="flex items-center justify-between border-b border-paper-200 px-4 py-3">
-          <h2 className="font-display text-sm font-semibold text-ink-900">
-            Нагрузка на подразделения
+      <div className="min-w-0 overflow-hidden rounded-xl border border-paper-200 bg-white lg:col-span-5">
+        <div className="flex items-center justify-between gap-2 border-b border-paper-200 px-4 py-3">
+          <h2 className="min-w-0 truncate font-display text-sm font-semibold text-ink-900">
+            Нагрузка на подразделения ({departments.length})
           </h2>
           {selectedDepartment !== 'ALL' ? (
             <button
               type="button"
               onClick={() => onSelectDepartment('ALL')}
-              className="text-xs font-medium text-signal-600 hover:underline"
+              className="shrink-0 text-xs font-medium text-signal-600 hover:underline"
             >
               Все службы
             </button>
           ) : (
-            <span className="font-mono text-[11px] text-ink-400">обращ. / групп</span>
+            <span className="shrink-0 font-mono text-[11px] text-ink-400">обращ. / групп</span>
           )}
         </div>
 
         <div className="divide-y divide-paper-100">
-          {departments.slice(0, 7).map((d) => {
+          {visibleDepts.map((d) => {
             const active = selectedDepartment === d.department;
             const pct = Math.max(6, Math.round((d.appeals_count / maxDept) * 100));
             return (
@@ -131,8 +133,8 @@ export const CampusHeatmap: React.FC<Props> = ({
                   active ? 'bg-ink-900 text-white' : 'hover:bg-paper-50'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate font-medium">{d.department}</span>
+                <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
+                  <span className="min-w-0 truncate font-medium">{d.department}</span>
                   <span
                     className={`shrink-0 font-mono text-[11px] tabular-nums ${
                       active ? 'text-teal-200' : 'text-ink-500'
@@ -153,6 +155,18 @@ export const CampusHeatmap: React.FC<Props> = ({
             );
           })}
         </div>
+
+        {departments.length > 7 && (
+          <button
+            type="button"
+            onClick={() => setShowAllDepts((v) => !v)}
+            className="w-full border-t border-paper-200 px-4 py-2 text-center text-xs font-medium text-ink-600 transition hover:bg-paper-50 hover:text-ink-950"
+          >
+            {showAllDepts
+              ? 'Свернуть до топ-7'
+              : `Показать все ${departments.length} подразделений ЧГУ`}
+          </button>
+        )}
       </div>
     </section>
   );

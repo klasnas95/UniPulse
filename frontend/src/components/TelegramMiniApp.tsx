@@ -8,6 +8,7 @@ import {
   Loader2,
   MapPin,
   PlusCircle,
+  RotateCcw,
   Send,
   ShieldCheck,
   ThumbsUp,
@@ -40,6 +41,7 @@ interface ChatBubble {
   content: string;
   intent?: 'chat' | 'incident_report' | 'clarify';
   incident?: IncidentCard | null;
+  statusNotice?: string;
   appealId?: string | null;
   piiCount?: number;
   cited?: string[];
@@ -82,6 +84,42 @@ function renderBold(text: string): React.ReactNode {
   );
 }
 
+const MINI_CHAT_KEY = 'unipulse_miniapp_chat_v1';
+const MINI_DRAFT_KEY = 'unipulse_miniapp_draft_v1';
+const MINI_CONFIRMED_KEY = 'unipulse_miniapp_confirmed_v1';
+
+function buildMiniWelcome(userName: string): ChatBubble {
+  return {
+    role: 'assistant',
+    content: `${userName ? `Привет, ${userName}! ` : 'Привет! '}Я ИИ-поддержка UniPulse ЧГУ. Спросите, что и где сейчас не так, или опишите проблему — я скрою ПДн и сразу передам её в службу.`,
+  };
+}
+
+function loadMiniChat(userName: string): ChatBubble[] {
+  try {
+    const raw = window.localStorage.getItem(MINI_CHAT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length > 0 &&
+        parsed.every(
+          (m) =>
+            m &&
+            typeof m === 'object' &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.content === 'string',
+        )
+      ) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return [buildMiniWelcome(userName)];
+}
+
 export const TelegramMiniApp: React.FC = () => {
   const tg = getTgWebApp();
   const userName = tg?.initDataUnsafe?.user?.first_name || '';
@@ -90,20 +128,32 @@ export const TelegramMiniApp: React.FC = () => {
   const [data, setData] = useState<AnalysisResult | null>(null);
   const [sortBy, setSortBy] = useState<MiniSort>('newest');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [confirmedIds, setConfirmedIds] = useState<Set<string>>(() => new Set());
+  const [confirmedIds, setConfirmedIds] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem(MINI_CONFIRMED_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return new Set(parsed.map(String));
+      }
+    } catch {
+      // ignore
+    }
+    return new Set();
+  });
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // Чат ИИ-поддержки
-  const [messages, setMessages] = useState<ChatBubble[]>([
-    {
-      role: 'assistant',
-      content: `${userName ? `Привет, ${userName}! ` : 'Привет! '}Я ИИ-поддержка UniPulse ЧГУ. Спросите, что и где сейчас не так, или опишите проблему — я скрою ПДн и сразу передам её в службу.`,
-    },
-  ]);
-  const [chatInput, setChatInput] = useState('');
+  const [messages, setMessages] = useState<ChatBubble[]>(() => loadMiniChat(userName));
+  const [chatInput, setChatInput] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(MINI_DRAFT_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [chatSending, setChatSending] = useState(false);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const chatListRef = useRef<HTMLDivElement | null>(null);
 
   // Экран быстрой подачи сбоя
   const [repBuilding, setRepBuilding] = useState('');
@@ -116,6 +166,7 @@ export const TelegramMiniApp: React.FC = () => {
     piiCount: number;
     masked: string;
     incident: IncidentCard | null;
+    statusNotice: string;
   } | null>(null);
 
   const haptic = (style: 'light' | 'medium' = 'light') => {
@@ -157,13 +208,47 @@ export const TelegramMiniApp: React.FC = () => {
       } catch {
         // ignore
       }
-    }, 6000);
+    }, 4000);
     return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    try {
+      window.localStorage.setItem(MINI_CHAT_KEY, JSON.stringify(messages.slice(-40)));
+    } catch {
+      // ignore
+    }
+    if (chatListRef.current) {
+      chatListRef.current.scrollTop = chatListRef.current.scrollHeight;
+    }
   }, [messages, chatSending]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MINI_DRAFT_KEY, chatInput);
+    } catch {
+      // ignore
+    }
+  }, [chatInput]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MINI_CONFIRMED_KEY, JSON.stringify(Array.from(confirmedIds)));
+    } catch {
+      // ignore
+    }
+  }, [confirmedIds]);
+
+  const clearMiniChat = () => {
+    if (chatSending) return;
+    haptic('light');
+    try {
+      window.localStorage.removeItem(MINI_CHAT_KEY);
+    } catch {
+      // ignore
+    }
+    setMessages([buildMiniWelcome(userName)]);
+  };
 
   const sortedIncidents = useMemo(() => {
     if (!data) return [];
@@ -207,6 +292,7 @@ export const TelegramMiniApp: React.FC = () => {
           content: resp.reply,
           intent: resp.intent,
           incident: resp.matched_incident,
+          statusNotice: resp.status_notice,
           appealId: resp.created_appeal_id,
           piiCount: resp.pii_redacted_count,
           cited: resp.cited_incident_ids,
@@ -247,6 +333,7 @@ export const TelegramMiniApp: React.FC = () => {
         piiCount: out.appeal.pii_count,
         masked: out.appeal.text_masked,
         incident: out.matched_incident,
+        statusNotice: out.status_notice || '',
       });
       setRepText('');
       setRepRoom('');
@@ -293,7 +380,7 @@ export const TelegramMiniApp: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto flex h-[100dvh] max-w-md flex-col bg-paper-50 text-ink-900">
+    <div className="mx-auto flex h-[100dvh] max-w-md flex-col overflow-x-hidden bg-paper-50 text-ink-900">
       {/* Компактная нативная шапка приложения */}
       <header className="flex h-13 shrink-0 items-center justify-between border-b border-paper-200 bg-white px-4 py-2.5">
         <div className="flex items-center gap-2.5">
@@ -316,9 +403,22 @@ export const TelegramMiniApp: React.FC = () => {
           </div>
         </div>
 
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-paper-200 bg-paper-50 px-2.5 py-1 font-mono text-[10px] text-ink-600">
-          <span className="h-1.5 w-1.5 rounded-full bg-signal-500" />
-          {data ? `${data.summary.total_incidents} очаг.` : 'онлайн'}
+        <div className="flex items-center gap-1.5">
+          {tab === 'chat' && messages.length > 1 && !chatSending && (
+            <button
+              type="button"
+              onClick={clearMiniChat}
+              aria-label="Очистить чат"
+              title="Очистить чат"
+              className="flex h-7 w-7 items-center justify-center rounded-full border border-paper-200 bg-paper-50 text-ink-500 transition hover:border-ink-900 hover:text-ink-950"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-paper-200 bg-paper-50 px-2.5 py-1 font-mono text-[10px] text-ink-600">
+            <span className="h-1.5 w-1.5 rounded-full bg-signal-500" />
+            {data ? `${data.summary.total_incidents} очаг.` : 'онлайн'}
+          </div>
         </div>
       </header>
 
@@ -331,7 +431,7 @@ export const TelegramMiniApp: React.FC = () => {
       {/* === ЭКРАН 1: ИИ-ПОДДЕРЖКА (ЧАТ) === */}
       {tab === 'chat' && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3.5">
+          <div ref={chatListRef} className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3.5">
             {messages.map((m, idx) => (
               <div
                 key={idx}
@@ -399,7 +499,6 @@ export const TelegramMiniApp: React.FC = () => {
                 ИИ-поддержка печатает...
               </div>
             )}
-            <div ref={chatEndRef} />
           </div>
 
           {/* Быстрые подсказки над строкой ввода */}
@@ -548,6 +647,11 @@ export const TelegramMiniApp: React.FC = () => {
                     🛡️ Скрыто ПДн: {repDone.piiCount} — {repDone.masked}
                   </div>
                 )}
+                {repDone.statusNotice && (
+                  <div className="rounded-lg border border-paper-200 bg-white px-2.5 py-2 font-medium text-ink-950">
+                    {repDone.statusNotice}
+                  </div>
+                )}
                 {repDone.incident && (
                   <div className="pt-1">
                     <div className="font-medium text-ink-900">
@@ -662,6 +766,16 @@ export const TelegramMiniApp: React.FC = () => {
                             LIVE
                           </span>
                         )}
+                        {inc.status === 'in_progress' && (
+                          <span className="rounded bg-ink-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-teal-300">
+                            Решается{inc.resolution_eta ? ` · ${inc.resolution_eta}` : ''}
+                          </span>
+                        )}
+                        {inc.status === 'resolved' && (
+                          <span className="rounded bg-signal-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-signal-600">
+                            Решена
+                          </span>
+                        )}
                         <span className="rounded bg-paper-100 px-1.5 py-0.5 text-[10px] font-medium text-ink-600">
                           {inc.department}
                         </span>
@@ -698,6 +812,16 @@ export const TelegramMiniApp: React.FC = () => {
                       <div className="text-[11px] text-ink-500">
                         <strong>Рекомендация:</strong> {inc.recommended_action}
                       </div>
+                      {(inc.status === 'in_progress' || inc.status === 'resolved') && (
+                        <div className="rounded-lg border border-paper-200 bg-paper-50 px-2.5 py-2 text-[11px] leading-relaxed text-ink-800">
+                          <div className="font-semibold text-ink-950">
+                            {inc.status === 'in_progress'
+                              ? `Проблема решается${inc.resolution_eta ? ` (ориентир — ${inc.resolution_eta})` : ''}`
+                              : 'Проблема решена'}
+                          </div>
+                          {inc.public_status_message && <div className="mt-0.5">{inc.public_status_message}</div>}
+                        </div>
+                      )}
                     </div>
                   )}
 

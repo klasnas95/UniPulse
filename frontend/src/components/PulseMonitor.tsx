@@ -66,14 +66,14 @@ export const PulseMonitor: React.FC<Props> = ({
       </svg>
 
       {/* Верхняя полоса телеметрии */}
-      <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-5 py-3.5 sm:px-6">
-        <div className="flex items-center gap-3">
-          <span className="flex items-center gap-2 text-xs font-medium text-teal-200">
+      <div className="relative flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3.5 sm:gap-3 sm:px-6">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <span className="flex shrink-0 items-center gap-2 text-xs font-medium text-teal-200">
             <span className="live-blink h-2 w-2 rounded-full bg-emerald-400" />
             Телеметрия ЧГУ
           </span>
-          <span className="text-white/20">/</span>
-          <span className="font-mono text-xs text-white/75">{datasetName}</span>
+          <span className="shrink-0 text-white/20">/</span>
+          <span className="min-w-0 truncate font-mono text-xs text-white/75">{datasetName}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11px] text-white/70">

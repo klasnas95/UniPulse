@@ -141,3 +141,171 @@ def test_bot_support_distinguishes_greeting_from_incident_and_bubbles_to_top() -
     assert r_me.status_code == 200
     assert r_me.json()["appeals_count"] == before_target_cnt + 1
     assert client.get("/api/analysis").json()["incidents"][0]["incident_id"] == target_id
+
+
+def test_incident_tribunal_endpoint_and_recompute_on_detach() -> None:
+    client.post("/api/analyze/preset/demo", params={"use_llm": "false"})
+    client.post("/api/settings", json={"provider": "extractive_fallback"})
+
+    analysis = client.get("/api/analysis").json()
+    target = next(c for c in analysis["incidents"] if c["appeals_count"] >= 3)
+    inc_id = target["incident_id"]
+
+    assert target["tribunal"]["prosecutor_ru"]
+    assert target["tribunal"]["defender_ru"]
+    assert target["tribunal"]["judge_ru"]
+
+    resp = client.post(f"/api/incidents/{inc_id}/tribunal")
+    assert resp.status_code == 200
+    card = resp.json()
+    assert card["tribunal"]["verdict"] in {"confirmed", "partial", "needs_review"}
+    assert card["tribunal"]["prosecutor_ru"]
+    assert card["tribunal"]["defender_ru"]
+    assert card["tribunal"]["judge_ru"]
+
+    # Открепление одного обращения должно пересчитать аудит (tribunal) без ошибок
+    detach = client.post(
+        "/api/incidents/detach",
+        json={"incident_id": inc_id, "appeal_id": target["appeal_ids"][0]},
+    )
+    assert detach.status_code == 200
+    updated_inc = next(c for c in detach.json()["incidents"] if c["incident_id"] == inc_id)
+    assert str(target["appeals_count"] - 1) in updated_inc["tribunal"]["prosecutor_ru"]
+
+
+def test_admin_status_in_progress_notifies_users_and_admin_events() -> None:
+    """Проверяет сквозной сценарий: инженер ставит «Решается (14:00)» -> сайт и бот сразу отвечают об этом + событие в Админ-бот."""
+    client.post("/api/analyze/preset/chgu_v2", params={"use_llm": "false"})
+    client.post("/api/settings", json={"provider": "extractive_fallback"})
+
+    analysis = client.get("/api/analysis").json()
+    inc_321 = next(c for c in analysis["incidents"] if c.get("room") == "3-21" and "телекоммуникац" in c["department"].lower())
+    inc_id = inc_321["incident_id"]
+
+    v_before = client.get("/api/pulse-version").json()["version"]
+    ev_before = client.get("/api/admin-bot/events", params={"after": 0}).json()["latest_id"]
+
+    # 1. Инженер переводит проблему в статус «Решается» с ориентиром 14:00
+    patch = client.patch(
+        f"/api/incidents/{inc_id}",
+        json={"status": "in_progress", "resolution_eta": "14:00"},
+    )
+    assert patch.status_code == 200
+    assert patch.json()["status"] == "in_progress"
+    assert patch.json()["resolution_eta"] == "14:00"
+    assert client.get("/api/pulse-version").json()["version"] != v_before
+
+    # 2. Студент сообщает о сбое через сайт -> получает уведомление с ориентиром 14:00 + событие летит в Админ-бот
+    live = client.post(
+        "/api/appeals/live",
+        json={"text": "В ауд. 3-21 на Дудаева снова не работает интернет", "channel": "web"},
+    )
+    assert live.status_code == 200
+    live_data = live.json()
+    assert "14:00" in live_data["status_notice"]
+    assert "Знаем про" in live_data["status_notice"]
+
+    ev_after = client.get("/api/admin-bot/events", params={"after": ev_before}).json()
+    assert len(ev_after["events"]) >= 1
+    assert ev_after["events"][-1]["incident"]["incident_id"] == inc_id
+
+    # 3. Студент пишет или спрашивает про 3-21 в Telegram-боте -> ему сразу отвечают, что проблема решается до 14:00
+    bot_msg = client.post(
+        "/api/bot/support",
+        json={"message": "В 3-21 на Дудаева не открывается UComplex и нет интернета", "channel": "telegram"},
+    )
+    assert bot_msg.status_code == 200
+    bot_data = bot_msg.json()
+    assert "14:00" in bot_data["reply"]
+    assert "14:00" in bot_data["status_notice"]
+
+    # 4. Инженер отмечает проблему решённой
+    done = client.patch(f"/api/incidents/{inc_id}", json={"status": "resolved"})
+    assert done.status_code == 200
+    assert done.json()["status"] == "resolved"
+
+
+def test_admin_login_password_gate() -> None:
+    bad = client.post("/api/admin/login", json={"password": "wrong"})
+    assert bad.status_code == 401
+
+    empty = client.post("/api/admin/login", json={"password": ""})
+    assert empty.status_code == 401
+
+    ok1 = client.post("/api/admin/login", json={"password": "admin111"})
+    assert ok1.status_code == 200
+    d1 = ok1.json()
+    assert d1["ok"] is True
+    assert d1["admin_id"] == "111"
+    assert d1["name"] == "111"
+
+    ok2 = client.post("/api/admin/login", json={"password": "admin222"})
+    assert ok2.status_code == 200
+    d2 = ok2.json()
+    assert d2["ok"] is True
+    assert d2["admin_id"] == "222"
+    assert d2["name"] == "222"
+
+
+def test_admin_chat_and_cabinet_attribution() -> None:
+    from backend.app.main import state as app_state
+
+    prev_msgs = list(app_state._admin_chat)
+    prev_seq = app_state._admin_chat_seq
+    prev_disk = app_state._admin_chat_path.read_text(encoding="utf-8") if app_state._admin_chat_path.exists() else None
+    try:
+        ev_before = client.get("/api/admin-bot/events", params={"after": 0}).json()["latest_id"]
+
+        m1 = client.post(
+            "/api/admin/chat",
+            json={"sender": "111", "text": "Беру 3-21 на себя", "source": "web", "incident_id": "INC-01"},
+        )
+        assert m1.status_code == 200
+        assert m1.json()["sender"] == "111"
+
+        m2 = client.post(
+            "/api/admin/chat",
+            json={"sender": "222", "text": "Принял, проверю корпус №2", "source": "admin_miniapp"},
+        )
+        assert m2.status_code == 200
+        assert m2.json()["sender"] == "222"
+
+        chat = client.get("/api/admin/chat").json()
+        texts = [m["text"] for m in chat["messages"]]
+        assert "Беру 3-21 на себя" in texts
+        assert "Принял, проверю корпус №2" in texts
+
+        # Оба сообщения должны улететь в ленту событий Админ-бота
+        ev_after = client.get("/api/admin-bot/events", params={"after": ev_before}).json()["events"]
+        chat_events = [e for e in ev_after if e["event_type"] == "admin_chat"]
+        assert len(chat_events) >= 2
+        assert {e["sender"] for e in chat_events} >= {"111", "222"}
+
+        # Проверка атрибуции updated_by на инциденте
+        inc_id = client.get("/api/analysis").json()["incidents"][0]["incident_id"]
+        upd = client.patch(f"/api/incidents/{inc_id}", json={"status": "in_progress", "updated_by": "222"})
+        assert upd.status_code == 200
+        assert upd.json()["updated_by"] == "222"
+    finally:
+        app_state._admin_chat = prev_msgs
+        app_state._admin_chat_seq = prev_seq
+        if prev_disk is not None:
+            app_state._admin_chat_path.write_text(prev_disk, encoding="utf-8")
+        elif app_state._admin_chat_path.exists():
+            app_state._admin_chat_path.unlink()
+
+
+def test_evaluate_new_100_and_all_datasets() -> None:
+    r100 = client.post("/api/evaluate", params={"dataset": "new_100"})
+    assert r100.status_code == 200
+    d100 = r100.json()
+    assert d100["total_samples"] == 100
+    assert d100["classification_accuracy"] >= 0.85
+    assert all(st["passed"] for st in d100["stress_tests"])
+
+    rall = client.post("/api/evaluate", params={"dataset": "all"})
+    assert rall.status_code == 200
+    dall = rall.json()
+    assert dall["total_samples"] == 495
+    assert dall["classification_accuracy"] >= 0.85
+    assert all(st["passed"] for st in dall["stress_tests"])

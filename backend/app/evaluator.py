@@ -39,54 +39,25 @@ def _pairwise_metrics(true_labels: list[str], pred_labels: list[str]) -> tuple[f
     return precision, recall, f1, false_merge_rate
 
 
-def evaluate_on_dataset(
+def _build_evaluation_report(
+    dataset_name: str,
+    matched_appeals: list[tuple],
+    true_depts: list[str],
+    pred_depts: list[str],
+    true_inc: list[str],
+    pred_inc: list[str],
+    incidents: list,
+    processing_seconds: float,
     pipeline: UniPulsePipeline,
-    appeals_path: Path,
-    ground_truth_path: Path,
-    departments: list[Department],
-    use_ner: bool = True,
 ) -> EvaluationReport:
-    """Прогоняет пайплайн без LLM (чистое ИИ-ядро) и сверяет с эталонной разметкой."""
-    raw_records, csv_meta = load_appeals_csv(appeals_path)
-    result = pipeline.analyze(
-        raw_records=raw_records,
-        departments=departments,
-        dataset_name=appeals_path.name,
-        csv_meta=csv_meta,
-        use_llm=False,  # Классификация и кластеризация не зависят от LLM — eval быстрый и честный
-        use_ner=use_ner,
-    )
-
-    gt_df = pd.read_csv(ground_truth_path, dtype=str, keep_default_na=False)
-    gt_by_id = {row["ID"]: row for _, row in gt_df.iterrows()}
-
-    true_depts: list[str] = []
-    pred_depts: list[str] = []
-    true_inc: list[str] = []
-    pred_inc: list[str] = []
-
-    matched_appeals = []
-    for idx, a in enumerate(result.appeals):
-        gt = gt_by_id.get(a.id)
-        if gt is None:
-            continue
-        matched_appeals.append((a, gt))
-        true_depts.append(gt["true_department"])
-        pred_depts.append(a.department)
-        true_inc.append(gt["true_incident_id"])
-        # Каждому одиночному обращению даём уникальный кластер-ID, чтобы честно сравнивать с gt
-        pred_inc.append(a.incident_id if a.incident_id else f"PRED-SINGLE-{idx}")
-
     acc = float(accuracy_score(true_depts, pred_depts)) if true_depts else 0.0
     macro_f1 = float(f1_score(true_depts, pred_depts, average="macro", zero_division=0)) if true_depts else 0.0
     ari = float(adjusted_rand_score(true_inc, pred_inc)) if true_inc else 0.0
     v_meas = float(v_measure_score(true_inc, pred_inc)) if true_inc else 0.0
     p_prec, p_rec, p_f1, fmr = _pairwise_metrics(true_inc, pred_inc)
 
-    # === 4 СТРЕСС-ТЕСТА НАДЁЖНОСТИ (Слайд 9) ===
     stress_tests: list[StressTestResult] = []
 
-    # Тест 1: Пропуски локации (неполные данные в CSV)
     missing_loc_cases = [
         (a, gt)
         for a, gt in matched_appeals
@@ -112,7 +83,6 @@ def evaluate_on_dataset(
         )
     )
 
-    # Тест 2: Защита от ложных объединений (разные аудитории / одиночные сигналы)
     hard_neg_ok = fmr <= 0.08
     stress_tests.append(
         StressTestResult(
@@ -123,7 +93,6 @@ def evaluate_on_dataset(
         )
     )
 
-    # Тест 3: Устойчивость к перефразированию (сплочённость инцидентов без общих слов)
     stress_tests.append(
         StressTestResult(
             name="Устойчивость к перефразированию (разные формулировки)",
@@ -133,13 +102,12 @@ def evaluate_on_dataset(
         )
     )
 
-    # Тест 4: Щит ПДн (0% утечки телефонов, email и ФИО в очищенные тексты и карточки)
     pii_cases = [(a, gt) for a, gt in matched_appeals if gt.get("has_pii") == "1"]
     leaks = 0
     for a, _ in pii_cases:
         if RE_RAW_PHONE.search(a.text_masked) or RE_RAW_EMAIL.search(a.text_masked) or a.pii_count == 0:
             leaks += 1
-    for card in result.incidents:
+    for card in incidents:
         if RE_RAW_PHONE.search(card.summary) or RE_RAW_EMAIL.search(card.summary):
             leaks += 1
     pii_score = 1.0 - (leaks / max(1, len(pii_cases)))
@@ -153,10 +121,10 @@ def evaluate_on_dataset(
     )
 
     manual_min = round((len(matched_appeals) * MANUAL_SECONDS_PER_APPEAL) / 60.0, 1)
-    speedup = round((manual_min * 60.0) / max(0.05, result.summary.processing_seconds), 1)
+    speedup = round((manual_min * 60.0) / max(0.05, processing_seconds), 1)
 
     return EvaluationReport(
-        dataset_name=appeals_path.name,
+        dataset_name=dataset_name,
         total_samples=len(matched_appeals),
         classification_accuracy=round(acc, 4),
         classification_macro_f1=round(macro_f1, 4),
@@ -166,10 +134,136 @@ def evaluate_on_dataset(
         pairwise_recall=round(p_rec, 4),
         pairwise_f1=round(p_f1, 4),
         false_merge_rate=round(fmr, 4),
-        processing_seconds=result.summary.processing_seconds,
+        processing_seconds=round(processing_seconds, 2),
         manual_estimate_minutes=manual_min,
         speedup_factor=speedup,
         stress_tests=stress_tests,
         embedding_model=pipeline.embedder.active_model_label,
         threshold=pipeline.settings.cluster_threshold,
+    )
+
+
+def evaluate_on_dataset(
+    pipeline: UniPulsePipeline,
+    appeals_path: Path,
+    ground_truth_path: Path,
+    departments: list[Department],
+    use_ner: bool = True,
+    subset_ids: set[str] | None = None,
+    dataset_label: str | None = None,
+) -> EvaluationReport:
+    """Прогоняет пайплайн без LLM (чистое ИИ-ядро) и сверяет с эталонной разметкой."""
+    raw_records, csv_meta = load_appeals_csv(appeals_path)
+    if subset_ids is not None:
+        raw_records = [r for r in raw_records if r["id"] in subset_ids]
+    result = pipeline.analyze(
+        raw_records=raw_records,
+        departments=departments,
+        dataset_name=dataset_label or appeals_path.name,
+        csv_meta=csv_meta,
+        use_llm=False,  # Классификация и кластеризация не зависят от LLM — eval быстрый и честный
+        use_ner=use_ner,
+    )
+
+    gt_df = pd.read_csv(ground_truth_path, dtype=str, keep_default_na=False)
+    gt_by_id = {row["ID"]: row for _, row in gt_df.iterrows()}
+
+    true_depts: list[str] = []
+    pred_depts: list[str] = []
+    true_inc: list[str] = []
+    pred_inc: list[str] = []
+
+    matched_appeals = []
+    for idx, a in enumerate(result.appeals):
+        gt = gt_by_id.get(a.id)
+        if gt is None:
+            continue
+        matched_appeals.append((a, gt))
+        true_depts.append(gt["true_department"])
+        pred_depts.append(a.department)
+        true_inc.append(gt["true_incident_id"])
+        # Каждому одиночному обращению даём уникальный кластер-ID, чтобы честно сравнивать с gt
+        pred_inc.append(a.incident_id if a.incident_id else f"PRED-SINGLE-{idx}")
+
+    return _build_evaluation_report(
+        dataset_name=dataset_label or appeals_path.name,
+        matched_appeals=matched_appeals,
+        true_depts=true_depts,
+        pred_depts=pred_depts,
+        true_inc=true_inc,
+        pred_inc=pred_inc,
+        incidents=result.incidents,
+        processing_seconds=result.summary.processing_seconds,
+        pipeline=pipeline,
+    )
+
+
+def evaluate_new_100(
+    pipeline: UniPulsePipeline,
+    holdout_path: Path,
+    holdout_gt_path: Path,
+    departments: list[Department],
+    use_ner: bool = True,
+) -> EvaluationReport:
+    """Стратифицированная проверка ровно на 100 новых (незнакомых) обращениях с целыми кластерами и ловушками."""
+    gt_df = pd.read_csv(holdout_gt_path, dtype=str, keep_default_na=False)
+    keep_clusters = {"H-INC-01", "H-INC-02", "H-INC-03", "H-INC-04", "H-INC-05", "H-INC-08"}
+    cluster_ids = set(gt_df[gt_df["true_incident_id"].isin(keep_clusters)]["ID"])
+    singleton_ids = list(gt_df[gt_df["true_incident_id"].str.startswith("JURY-SINGLE")]["ID"])[: max(0, 100 - len(cluster_ids))]
+    return evaluate_on_dataset(
+        pipeline=pipeline,
+        appeals_path=holdout_path,
+        ground_truth_path=holdout_gt_path,
+        departments=departments,
+        use_ner=use_ner,
+        subset_ids=cluster_ids | set(singleton_ids),
+        dataset_label="100 новых обращений (Holdout)",
+    )
+
+
+def evaluate_all_labeled(
+    pipeline: UniPulsePipeline,
+    demo_path: Path,
+    demo_gt_path: Path,
+    holdout_path: Path,
+    holdout_gt_path: Path,
+    departments: list[Department],
+    use_ner: bool = True,
+) -> EvaluationReport:
+    """Полная проверка по всем размеченным обращениям (Demo 345 + Holdout 150 = 495)."""
+    d_recs, d_meta = load_appeals_csv(demo_path)
+    h_recs, h_meta = load_appeals_csv(holdout_path)
+    res_d = pipeline.analyze(d_recs, departments, demo_path.name, d_meta, use_llm=False, use_ner=use_ner)
+    res_h = pipeline.analyze(h_recs, departments, holdout_path.name, h_meta, use_llm=False, use_ner=use_ner)
+
+    d_gt = {row["ID"]: row for _, row in pd.read_csv(demo_gt_path, dtype=str, keep_default_na=False).iterrows()}
+    h_gt = {row["ID"]: row for _, row in pd.read_csv(holdout_gt_path, dtype=str, keep_default_na=False).iterrows()}
+
+    matched_appeals = []
+    true_depts: list[str] = []
+    pred_depts: list[str] = []
+    true_inc: list[str] = []
+    pred_inc: list[str] = []
+
+    for prefix, res, gt_map in (("D", res_d, d_gt), ("H", res_h, h_gt)):
+        for idx, a in enumerate(res.appeals):
+            gt = gt_map.get(a.id)
+            if gt is None:
+                continue
+            matched_appeals.append((a, gt))
+            true_depts.append(gt["true_department"])
+            pred_depts.append(a.department)
+            true_inc.append(f"{prefix}-{gt['true_incident_id']}")
+            pred_inc.append(f"{prefix}-{a.incident_id}" if a.incident_id else f"{prefix}-SINGLE-{idx}")
+
+    return _build_evaluation_report(
+        dataset_name="Все размеченные обращения (495)",
+        matched_appeals=matched_appeals,
+        true_depts=true_depts,
+        pred_depts=pred_depts,
+        true_inc=true_inc,
+        pred_inc=pred_inc,
+        incidents=list(res_d.incidents) + list(res_h.incidents),
+        processing_seconds=res_d.summary.processing_seconds + res_h.summary.processing_seconds,
+        pipeline=pipeline,
     )
