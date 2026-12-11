@@ -224,16 +224,20 @@ class LLMService:
         self._strata_probe_ts: float = 0.0
         self._strata_probe_ok: bool = False
         self._strata_loaded_model: str = ""
+        self._strata_cooldown_until: float = 0.0
 
     def update_settings(self, settings: LLMSettings) -> None:
         self.settings = settings
         self._strata_probe_ts = 0.0
         self._strata_probe_ok = False
         self._strata_loaded_model = ""
+        self._strata_cooldown_until = 0.0
 
     def _probe_strata_ready(self) -> tuple[bool, str]:
-        """Быстро проверяет, запущена ли локальная Strata и включена ли в ней модель (кэш 15 с)."""
+        """Быстро проверяет, запущена ли локальная Strata и включена ли в ней модель (кэш 15 с + cooldown при зависаниях)."""
         now = time.monotonic()
+        if now < self._strata_cooldown_until:
+            return False, ""
         if self._strata_probe_ts and (now - self._strata_probe_ts) < 15.0:
             return self._strata_probe_ok, self._strata_loaded_model
 
@@ -272,6 +276,9 @@ class LLMService:
         """Проверяет соединение и возвращает список доступных онлайн-моделей + задержку."""
         t0 = time.perf_counter()
         target = provider or self.settings.provider
+        if target == "strata_local":
+            self._strata_cooldown_until = 0.0
+            self._strata_probe_ts = 0.0
         if target == "extractive_fallback":
             return {
                 "ok": True,
@@ -517,6 +524,8 @@ class LLMService:
     ) -> dict[str, Any]:
         """Умная ИИ-поддержка UniPulse: отличает приветствие/вопрос/уточнение от реальной жалобы о сбое."""
         t0 = time.perf_counter()
+        if self._is_smalltalk_or_greeting(message):
+            return self._local_support_fallback(message, result, user_name, t0)
         valid_inc_ids = {c.incident_id for c in result.incidents}
 
         status_ru_map = {
@@ -528,12 +537,12 @@ class LLMService:
             "rejected": "отклонена",
         }
         inc_lines = []
-        # Включаем в сводку все активные «в работе» инциденты первыми + топ-16
+        # Включаем в сводку все активные «в работе» инциденты первыми + компактный топ-12 (быстрее для локальных моделей)
         prioritized = sorted(
             result.incidents,
             key=lambda x: (1 if x.status == "in_progress" else 0, x.priority_score, x.appeals_count),
             reverse=True,
-        )[:18]
+        )[:12]
         for c in prioritized:
             loc = ", ".join(x for x in (c.building, f"ауд. {c.room}" if c.room else None) if x) or "весь вуз"
             st_lbl = status_ru_map.get(c.status, c.status)
@@ -578,7 +587,7 @@ class LLMService:
             if provider == "extractive_fallback":
                 break
             try:
-                raw = self._chat_messages(provider, messages, max_tokens=650)
+                raw = self._chat_messages(provider, messages, max_tokens=360)
                 if not raw:
                     continue
                 cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
@@ -1058,17 +1067,22 @@ class LLMService:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        body = {
+        body: dict[str, Any] = {
             "model": model,
             "temperature": 0.0,
-            "max_tokens": max(max_tokens, 900),
+            "max_tokens": max(180, min(max_tokens, 750)),
             "stream": True,
             "messages": messages,
         }
+        if provider == "strata_local":
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+
+        total_budget = 14.0 if provider == "strata_local" else 22.0
+        deadline = time.monotonic() + total_budget
         timeout = (
-            httpx.Timeout(connect=3.0, read=50.0, write=10.0, pool=5.0)
+            httpx.Timeout(connect=2.0, read=12.0, write=6.0, pool=4.0)
             if provider == "strata_local"
-            else httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
+            else httpx.Timeout(connect=8.0, read=18.0, write=10.0, pool=8.0)
         )
         try:
             with httpx.Client(timeout=timeout, trust_env=not _is_local_url(base_url)) as client:
@@ -1084,6 +1098,8 @@ class LLMService:
 
                     chunks: list[str] = []
                     for line in resp.iter_lines():
+                        if time.monotonic() > deadline:
+                            raise TimeoutError(f"{provider} exceeded {total_budget:.0f}s total budget")
                         line = line.strip()
                         if not line.startswith("data:"):
                             continue
@@ -1105,9 +1121,12 @@ class LLMService:
                     return "".join(chunks)
         except Exception:
             if provider == "strata_local":
-                self._strata_probe_ts = time.monotonic()
+                now = time.monotonic()
+                self._strata_probe_ts = now
                 self._strata_probe_ok = False
                 self._strata_loaded_model = ""
+                # Если локальная модель зависла или перегружена — на 90 с сразу идём в быстрый резерв
+                self._strata_cooldown_until = now + 90.0
             raise
 
     @staticmethod

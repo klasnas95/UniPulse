@@ -75,8 +75,8 @@ BOT_COMMANDS = [
     BotCommand(command="menu", description="Главное меню и Mini App"),
     BotCommand(command="status", description="Пульс университета сейчас"),
     BotCommand(command="report", description="Скачать PDF-отчёт"),
-    BotCommand(command="ask", description="Спросить ИИ-поддержку"),
-    BotCommand(command="appeal", description="Сообщить о сбое"),
+    BotCommand(command="new", description="Начать новый диалог"),
+    BotCommand(command="help", description="Справка и возможности"),
 ]
 
 
@@ -93,7 +93,7 @@ async def _call_support_ai(
     username: str | None = None,
 ) -> dict:
     history = USER_CHAT_HISTORY.get(user_id, [])[-6:]
-    async with httpx.AsyncClient(timeout=70.0, trust_env=False) as client:
+    async with httpx.AsyncClient(timeout=45.0, trust_env=False) as client:
         resp = await client.post(
             f"{API_INTERNAL_URL}/api/bot/support",
             json={
@@ -218,6 +218,26 @@ async def cmd_menu(message: Message) -> None:
         parse_mode="HTML",
         reply_markup=_main_keyboard(),
     )
+
+
+@router.message(Command("help"))
+async def cmd_help(message: Message) -> None:
+    text = (
+        "<b>Помощь · UniPulse ЧГУ</b>\n\n"
+        "• <b>Просто напишите текст</b> — задайте вопрос об обстановке в вузе или опишите проблему (укажите корпус и аудиторию).\n"
+        "• <b>Голосовое сообщение 🎤</b> — распознаю русскую речь и сразу передам в нужную службу.\n"
+        "• <b>Фото поломки 📸</b> — прикреплю к карточке и отправлю инженеру.\n"
+        "• <b>Уведомления:</b> как только служба нажмёт «Решается» или «Решена», я сам напишу вам сюда.\n\n"
+        "Команды: /menu · /status · /report · /new"
+    )
+    await message.answer(text, parse_mode="HTML")
+
+
+@router.message(Command("new", "clear"))
+async def cmd_new(message: Message) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    USER_CHAT_HISTORY.pop(uid, None)
+    await message.answer("🧹 Диалог сброшен. Напишите новый вопрос или опишите проблему.")
 
 
 @router.message(Command("ask"))
@@ -480,6 +500,14 @@ async def handle_photo_message(message: Message, bot: Bot) -> None:
         await wait_msg.edit_text(f"⚠️ Не удалось принять фото: {exc}")
 
 
+@router.message(F.text.startswith("/"))
+async def handle_unknown_command(message: Message) -> None:
+    await message.answer(
+        "Команда не найдена. Откройте меню команд <b>«≡»</b> слева от поля ввода или напишите сообщение обычным текстом.",
+        parse_mode="HTML",
+    )
+
+
 @router.message(F.text)
 async def handle_free_text(message: Message) -> None:
     text = (message.text or "").strip()
@@ -494,7 +522,8 @@ async def handle_free_text(message: Message) -> None:
         data = await _call_support_ai(uid, text, uname, uhandle)
         await wait_msg.edit_text(_format_support_reply(data), parse_mode="HTML")
     except Exception as exc:
-        await wait_msg.edit_text(f"⚠️ Не удалось связаться с ИИ-поддержкой: {exc}")
+        err_txt = str(exc).strip() or type(exc).__name__
+        await wait_msg.edit_text(f"⚠️ Временная задержка ответа ИИ ({html.escape(err_txt)}). Попробуйте повторить через пару секунд.")
 
 
 async def _poll_student_notifications(bot: Bot) -> None:
