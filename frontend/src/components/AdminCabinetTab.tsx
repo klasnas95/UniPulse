@@ -10,7 +10,6 @@ import {
   LogOut,
   MessageSquare,
   Search,
-  Send,
   Wrench,
   X,
 } from 'lucide-react';
@@ -396,7 +395,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
               }`}
             >
               <MessageSquare className="h-3.5 w-3.5" />
-              Чат с {partnerId}
+              Чаты (Общий · {partnerId})
               {unreadChat > 0 && (
                 <span className="rounded-full bg-signal-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                   {unreadChat}
@@ -671,16 +670,6 @@ export const AdminCabinetTab: React.FC<Props> = ({
                         >
                           <Check className="h-3.5 w-3.5" />
                           Подтвердить
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => applyPatch(card, { status: 'routed' })}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-paper-200 bg-white px-3 py-1.5 text-xs font-medium text-ink-900 transition hover:border-ink-900 disabled:opacity-50"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          Передать
                         </button>
 
                         <button

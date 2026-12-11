@@ -106,13 +106,20 @@ class AppState:
         except Exception:
             pass
 
-    def get_admin_chat(self, limit: int = 100) -> dict[str, Any]:
+    def get_admin_chat(self, limit: int = 100, room: str = "all") -> dict[str, Any]:
         with self._lock:
-            items = self._admin_chat[-limit:]
+            general_cnt = sum(1 for m in self._admin_chat if m.room == "general")
+            dm_cnt = sum(1 for m in self._admin_chat if m.room == "dm")
+            if room in {"general", "dm"}:
+                filtered = [m for m in self._admin_chat if m.room == room]
+            else:
+                filtered = self._admin_chat
+            items = filtered[-limit:]
             return {
                 "messages": [m.model_dump() for m in items],
                 "revision": self.admin_chat_revision,
                 "count": len(self._admin_chat),
+                "counts": {"general": general_cnt, "dm": dm_cnt, "total": len(self._admin_chat)},
             }
 
     def post_admin_chat(self, req: AdminChatPostRequest) -> AdminChatMessage:
@@ -123,6 +130,7 @@ class AppState:
             self._admin_chat_seq += 1
             msg = AdminChatMessage(
                 id=f"MSG-{self._admin_chat_seq:04d}",
+                room=req.room,
                 sender=req.sender,
                 text=clean_text,
                 source=(req.source or "web").strip()[:32],
@@ -142,6 +150,7 @@ class AppState:
                 channel=msg.source,
                 incident=None,
                 extra={
+                    "room": msg.room,
                     "sender": msg.sender,
                     "incident_id": msg.incident_id,
                 },

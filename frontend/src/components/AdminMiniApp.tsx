@@ -612,7 +612,7 @@ export const AdminMiniApp: React.FC = () => {
             }`}
           >
             <MessageSquare className="h-4 w-4" />
-            Чат с {partnerId}
+            Чаты (Общий · {partnerId})
             {unreadChat > 0 && (
               <span className="rounded-full bg-signal-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                 {unreadChat}

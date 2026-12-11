@@ -252,6 +252,7 @@ class OperatorActionRequest(BaseModel):
 
 class AdminChatMessage(BaseModel):
     id: str
+    room: Literal["general", "dm"] = "dm"
     sender: Literal["111", "222"]
     text: str
     source: str = "web"
@@ -260,6 +261,7 @@ class AdminChatMessage(BaseModel):
 
 
 class AdminChatPostRequest(BaseModel):
+    room: Literal["general", "dm"] = "dm"
     sender: Literal["111", "222"]
     text: str = Field(..., min_length=1, max_length=2000)
     source: str = "web"

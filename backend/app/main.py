@@ -259,9 +259,12 @@ def admin_login(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 
 @app.get("/api/admin/chat")
-def get_admin_chat(limit: int = Query(default=100, ge=1, le=200)) -> dict[str, Any]:
-    """Общий служебный чат между кабинетами 111 и 222 (сайт + Админ Mini App + Админ-бот)."""
-    return state.get_admin_chat(limit=limit)
+def get_admin_chat(
+    limit: int = Query(default=100, ge=1, le=200),
+    room: str = Query(default="all", pattern="^(all|general|dm)$"),
+) -> dict[str, Any]:
+    """Общий и личный служебные чаты кабинетов 111 и 222 (сайт + Админ Mini App + Админ-бот)."""
+    return state.get_admin_chat(limit=limit, room=room)
 
 
 @app.post("/api/admin/chat")

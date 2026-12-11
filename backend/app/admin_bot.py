@@ -251,11 +251,11 @@ async def _fetch_admin_chat(limit: int = 10) -> list[dict[str, Any]]:
         return list(resp.json().get("messages", []))
 
 
-async def _post_admin_chat(sender: str, text: str) -> dict[str, Any]:
+async def _post_admin_chat(sender: str, text: str, room: str = "general") -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
         resp = await client.post(
             f"{API_INTERNAL_URL}/api/admin/chat",
-            json={"sender": sender, "text": text, "source": "admin_bot"},
+            json={"room": room, "sender": sender, "text": text, "source": "admin_bot"},
         )
         resp.raise_for_status()
         return resp.json()
@@ -329,16 +329,20 @@ async def _send_chat_history(target: Message, chat_id: int) -> None:
         await target.answer(f"💬 <b>Чат кабинетов 111 ↔ 222</b> пока пуст.\n{hint}", parse_mode="HTML", reply_markup=_main_menu_keyboard())
         return
 
-    lines = ["💬 <b>Чат кабинетов 111 ↔ 222 (последние сообщения):</b>\n"]
+    lines = ["💬 <b>Чаты служб (последние сообщения):</b>\n"]
     for m in msgs:
         src = CHANNEL_RU.get(str(m.get("source", "")), str(m.get("source", "")))
+        room_tag = "📢 Общий" if m.get("room") == "general" else "💬 Личный"
         inc_tag = f" [{html.escape(str(m['incident_id']))}]" if m.get("incident_id") else ""
         lines.append(
-            f"<b>Кабинет {html.escape(str(m.get('sender', '')))}</b> ({html.escape(src)}){inc_tag}:\n"
+            f"{room_tag} · <b>Кабинет {html.escape(str(m.get('sender', '')))}</b> ({html.escape(src)}){inc_tag}:\n"
             f"{html.escape(str(m.get('text', '')))}"
         )
     if cab:
-        lines.append(f"\n<i>Вы: Кабинет {html.escape(cab)}. Напишите любое сообщение сюда, чтобы ответить.</i>")
+        lines.append(
+            f"\n<i>Вы: Кабинет {html.escape(cab)}. Обычное сообщение уйдёт в Общий чат, "
+            f"а <code>/dm текст</code> — в личный чат 111 ↔ 222.</i>"
+        )
     else:
         lines.append("\n<i>Чтобы отвечать прямо из Telegram, отправьте пароль своего кабинета.</i>")
     await target.answer("\n".join(lines), parse_mode="HTML", reply_markup=_main_menu_keyboard())
@@ -377,12 +381,32 @@ async def cmd_chat(message: Message) -> None:
             await message.answer("🔐 Сначала войдите в кабинет (отправьте пароль кабинета).")
             return
         try:
-            await _post_admin_chat(cab, parts[1].strip())
-            await message.answer(f"✉️ Отправлено в общий чат от <b>Кабинета {html.escape(cab)}</b>.", parse_mode="HTML")
+            await _post_admin_chat(cab, parts[1].strip(), room="general")
+            await message.answer(f"📢 Отправлено в Общий чат от <b>Кабинета {html.escape(cab)}</b>.", parse_mode="HTML")
         except Exception as exc:
             await message.answer(f"⚠️ Ошибка отправки: {exc}")
         return
     await _send_chat_history(message, chat_id)
+
+
+@router.message(Command("dm"))
+async def cmd_dm(message: Message) -> None:
+    chat_id = message.chat.id if message.chat else 0
+    if chat_id:
+        _register_chat(chat_id)
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("Использование: <code>/dm ваше сообщение</code> (отправка в личный чат 111 ↔ 222)", parse_mode="HTML")
+        return
+    cab = _get_cabinet(chat_id)
+    if not cab:
+        await message.answer("🔐 Сначала войдите в кабинет (отправьте пароль кабинета).")
+        return
+    try:
+        await _post_admin_chat(cab, parts[1].strip(), room="dm")
+        await message.answer(f"💬 Отправлено в личный чат от <b>Кабинета {html.escape(cab)}</b>.", parse_mode="HTML")
+    except Exception as exc:
+        await message.answer(f"⚠️ Ошибка отправки: {exc}")
 
 
 @router.message(Command("login"))
@@ -604,11 +628,13 @@ async def _poll_live_complaints(bot: Bot) -> None:
                             ev_type = str(ev.get("event_type", ""))
                             if ev_type == "admin_chat":
                                 sender = str(ev.get("sender", ""))
+                                room = str(ev.get("room", "dm"))
+                                room_label = "📢 Общий чат" if room == "general" else "💬 Личный чат"
                                 src = str(ev.get("channel", "web"))
                                 src_ru = CHANNEL_RU.get(src, src)
                                 inc_tag = f" · <code>{html.escape(str(ev['incident_id']))}</code>" if ev.get("incident_id") else ""
                                 msg_html = (
-                                    f"💬 <b>Кабинет {html.escape(sender)}</b> ({html.escape(src_ru)}){inc_tag}:\n"
+                                    f"{room_label} · <b>Кабинет {html.escape(sender)}</b> ({html.escape(src_ru)}){inc_tag}:\n"
                                     f"{html.escape(str(ev.get('text_masked', ''))[:1000])}"
                                 )
                                 for chat_id, bound_cab in list(CHAT_BINDINGS.items()):

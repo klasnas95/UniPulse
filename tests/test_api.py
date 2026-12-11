@@ -258,22 +258,25 @@ def test_admin_chat_and_cabinet_attribution() -> None:
 
         m1 = client.post(
             "/api/admin/chat",
-            json={"sender": "111", "text": "Беру 3-21 на себя", "source": "web", "incident_id": "INC-01"},
+            json={"room": "dm", "sender": "111", "text": "Беру 3-21 на себя", "source": "web", "incident_id": "INC-01"},
         )
         assert m1.status_code == 200
         assert m1.json()["sender"] == "111"
+        assert m1.json()["room"] == "dm"
 
         m2 = client.post(
             "/api/admin/chat",
-            json={"sender": "222", "text": "Принял, проверю корпус №2", "source": "admin_miniapp"},
+            json={"room": "general", "sender": "222", "text": "Смена принята, корпус №2 в работе", "source": "admin_miniapp"},
         )
         assert m2.status_code == 200
         assert m2.json()["sender"] == "222"
+        assert m2.json()["room"] == "general"
 
-        chat = client.get("/api/admin/chat").json()
-        texts = [m["text"] for m in chat["messages"]]
-        assert "Беру 3-21 на себя" in texts
-        assert "Принял, проверю корпус №2" in texts
+        chat_all = client.get("/api/admin/chat").json()
+        assert chat_all["counts"]["general"] >= 1
+        assert chat_all["counts"]["dm"] >= 1
+        assert len(client.get("/api/admin/chat", params={"room": "general"}).json()["messages"]) >= 1
+        assert len(client.get("/api/admin/chat", params={"room": "dm"}).json()["messages"]) >= 1
 
         # Оба сообщения должны улететь в ленту событий Админ-бота
         ev_after = client.get("/api/admin-bot/events", params={"after": ev_before}).json()["events"]

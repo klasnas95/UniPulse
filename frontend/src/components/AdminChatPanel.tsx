@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, MessageSquare, Send } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, MessageSquare, Send, Users } from 'lucide-react';
 import { api } from '../api';
-import type { AdminChatMessage, AdminId, IncidentCard } from '../types';
+import type { AdminChatMessage, AdminChatRoom, AdminId, IncidentCard } from '../types';
 
 const SOURCE_LABELS: Record<string, string> = {
   web: 'сайт',
@@ -34,6 +34,7 @@ export const AdminChatPanel: React.FC<Props> = ({
   onMessagesLoaded,
 }) => {
   const partnerId: AdminId = adminId === '111' ? '222' : '111';
+  const [room, setRoom] = useState<AdminChatRoom>('general');
   const [messages, setMessages] = useState<AdminChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -41,11 +42,11 @@ export const AdminChatPanel: React.FC<Props> = ({
   const [attachedIncId, setAttachedIncId] = useState('');
   const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const prevLenRef = useRef(0);
+  const prevVisibleLenRef = useRef(0);
 
   const loadChat = async (silent = false) => {
     try {
-      const resp = await api.getAdminChat(100);
+      const resp = await api.getAdminChat(150, 'all');
       setMessages(resp.messages);
       onMessagesLoaded?.(resp.messages);
       setError(null);
@@ -68,12 +69,27 @@ export const AdminChatPanel: React.FC<Props> = ({
     return () => window.clearInterval(id);
   }, []);
 
+  const roomCounts = useMemo(() => {
+    let general = 0;
+    let dm = 0;
+    for (const m of messages) {
+      if (m.room === 'general') general += 1;
+      else dm += 1;
+    }
+    return { general, dm };
+  }, [messages]);
+
+  const visibleMessages = useMemo(
+    () => messages.filter((m) => (m.room || 'dm') === room),
+    [messages, room],
+  );
+
   useEffect(() => {
-    if (messages.length > prevLenRef.current) {
+    if (visibleMessages.length !== prevVisibleLenRef.current) {
       listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
     }
-    prevLenRef.current = messages.length;
-  }, [messages.length]);
+    prevVisibleLenRef.current = visibleMessages.length;
+  }, [visibleMessages.length, room]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,7 +98,13 @@ export const AdminChatPanel: React.FC<Props> = ({
     setSending(true);
     setError(null);
     try {
-      const created = await api.postAdminChat(adminId, clean, source, attachedIncId || null);
+      const created = await api.postAdminChat(
+        adminId,
+        clean,
+        source,
+        attachedIncId || null,
+        room,
+      );
       setMessages((prev) => {
         const next = prev.some((m) => m.id === created.id) ? prev : [...prev, created];
         onMessagesLoaded?.(next);
@@ -99,23 +121,70 @@ export const AdminChatPanel: React.FC<Props> = ({
 
   return (
     <div className="min-w-0 overflow-hidden rounded-xl border border-paper-200 bg-white">
-      {/* Шапка чата */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper-200 px-4 py-3 sm:px-5">
-        <div className="flex min-w-0 items-center gap-2">
-          <MessageSquare className="h-4 w-4 shrink-0 text-signal-600" />
-          <div className="min-w-0">
-            <h2 className="font-display text-sm font-bold text-ink-950">
-              Чат кабинетов · 111 ↔ 222
-            </h2>
-            <p className="truncate text-[11px] text-ink-500">
-              Вы: <span className="font-semibold text-ink-900">Кабинет {adminId}</span> · собеседник:{' '}
-              <span className="font-semibold text-ink-900">Кабинет {partnerId}</span>
-            </p>
+      {/* Шапка с переключателем: Общий чат | Личный (111 <-> 222) */}
+      <div className="space-y-2.5 border-b border-paper-200 px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex flex-wrap rounded-lg border border-paper-200 bg-paper-50 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setRoom('general')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
+                room === 'general'
+                  ? 'bg-ink-950 text-white'
+                  : 'text-ink-600 hover:text-ink-950'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              Общий чат
+              <span
+                className={`font-mono text-[10px] ${
+                  room === 'general' ? 'text-teal-300' : 'text-ink-400'
+                }`}
+              >
+                {roomCounts.general}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRoom('dm')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
+                room === 'dm'
+                  ? 'bg-ink-950 text-white'
+                  : 'text-ink-600 hover:text-ink-950'
+              }`}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              Личный ({adminId} ↔ {partnerId})
+              <span
+                className={`font-mono text-[10px] ${
+                  room === 'dm' ? 'text-teal-300' : 'text-ink-400'
+                }`}
+              >
+                {roomCounts.dm}
+              </span>
+            </button>
           </div>
+
+          <span className="font-mono text-[10px] text-ink-400">
+            сайт · Mini App · Telegram
+          </span>
         </div>
-        <span className="shrink-0 font-mono text-[10px] text-ink-400">
-          сайт · Mini App · Telegram
-        </span>
+
+        <p className="text-[11px] text-ink-500">
+          {room === 'general' ? (
+            <>
+              Общий канал всех служб и кабинетов · Вы:{' '}
+              <span className="font-semibold text-ink-900">Кабинет {adminId}</span>
+            </>
+          ) : (
+            <>
+              Личная переписка · Вы:{' '}
+              <span className="font-semibold text-ink-900">Кабинет {adminId}</span> →{' '}
+              <span className="font-semibold text-ink-900">Кабинет {partnerId}</span>
+            </>
+          )}
+        </p>
       </div>
 
       {/* Лента сообщений */}
@@ -128,14 +197,20 @@ export const AdminChatPanel: React.FC<Props> = ({
             <Loader2 className="h-4 w-4 animate-spin text-signal-500" />
             Загружаем сообщения...
           </div>
-        ) : messages.length === 0 ? (
+        ) : visibleMessages.length === 0 ? (
           <div className="rounded-lg border border-paper-200 bg-white p-6 text-center text-xs leading-relaxed text-ink-500">
-            Сообщений пока нет. Напишите в{' '}
-            <span className="font-semibold text-ink-900">Кабинет {partnerId}</span> — оно сразу
-            появится на сайте, в Админ Mini App и в Telegram-боте @UniPulseAdm_Bot.
+            {room === 'general' ? (
+              <>
+                В <strong>Общем чате служб</strong> пока пусто. Напишите объявление или сводку по смене — её увидят все кабинеты на сайте, в Админ Mini App и в @UniPulseAdm_Bot.
+              </>
+            ) : (
+              <>
+                В личном чате с <strong>Кабинетом {partnerId}</strong> пока нет сообщений. Напишите — оно сразу появится на сайте, в Mini App и в Telegram.
+              </>
+            )}
           </div>
         ) : (
-          messages.map((m) => {
+          visibleMessages.map((m) => {
             const isMine = m.sender === adminId;
             return (
               <div
@@ -215,7 +290,11 @@ export const AdminChatPanel: React.FC<Props> = ({
             type="text"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={`Сообщение в Кабинет ${partnerId}...`}
+            placeholder={
+              room === 'general'
+                ? 'Написать в Общий чат служб...'
+                : `Личное сообщение в Кабинет ${partnerId}...`
+            }
             className="min-w-0 flex-1 rounded-lg border border-paper-200 bg-paper-50 px-3 py-2 text-sm text-ink-950 focus:border-ink-900 focus:bg-white focus:outline-none"
           />
           <button

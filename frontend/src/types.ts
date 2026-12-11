@@ -173,6 +173,7 @@ export interface AnalystChatMessage {
 }
 
 export type AdminId = '111' | '222';
+export type AdminChatRoom = 'general' | 'dm';
 
 export interface AdminAccount {
   admin_id: AdminId;
@@ -182,6 +183,7 @@ export interface AdminAccount {
 
 export interface AdminChatMessage {
   id: string;
+  room: AdminChatRoom;
   sender: AdminId;
   text: string;
   source: string;

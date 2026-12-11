@@ -1,6 +1,7 @@
 import type {
   AdminAccount,
   AdminChatMessage,
+  AdminChatRoom,
   AdminId,
   AnalysisResult,
   AnalystChatMessage,
@@ -187,21 +188,26 @@ export const api = {
       body: JSON.stringify({ password }),
     }),
 
-  getAdminChat: (limit = 100) =>
-    jsonRequest<{ messages: AdminChatMessage[]; revision: number; count: number }>(
-      `/api/admin/chat?limit=${limit}`,
-    ),
+  getAdminChat: (limit = 150, room: 'all' | AdminChatRoom = 'all') =>
+    jsonRequest<{
+      messages: AdminChatMessage[];
+      revision: number;
+      count: number;
+      counts?: { general: number; dm: number; total: number };
+    }>(`/api/admin/chat?limit=${limit}&room=${room}`),
 
   postAdminChat: (
     sender: AdminId,
     text: string,
     source: 'web' | 'admin_miniapp' | 'admin_bot' = 'web',
     incidentId?: string | null,
+    room: AdminChatRoom = 'general',
   ) =>
     jsonRequest<AdminChatMessage>('/api/admin/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        room,
         sender,
         text,
         source,
