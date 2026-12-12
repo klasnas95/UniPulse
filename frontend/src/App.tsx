@@ -128,10 +128,27 @@ export function App() {
     }
   };
 
+  const hasDataRef = useRef(false);
+  useEffect(() => {
+    hasDataRef.current = Boolean(data);
+  }, [data]);
+
   useEffect(() => {
     refreshAnalysis(false);
+    const onRecover = () => {
+      if (!hasDataRef.current) {
+        refreshAnalysis(false);
+      }
+    };
+    window.addEventListener('online', onRecover);
+    window.addEventListener('pageshow', onRecover);
+
     const id = window.setInterval(async () => {
       if (document.visibilityState !== 'visible') return;
+      if (!hasDataRef.current) {
+        await refreshAnalysis(false);
+        return;
+      }
       try {
         const pv = await api.getPulseVersion();
         if (lastVersionRef.current === null) {
@@ -146,7 +163,11 @@ export function App() {
         // ignore transient network hiccup
       }
     }, 4000);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('online', onRecover);
+      window.removeEventListener('pageshow', onRecover);
+    };
   }, []);
 
   const appealsById = useMemo(() => {

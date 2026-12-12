@@ -18,18 +18,48 @@ import type {
 } from './types';
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, init);
-  if (!resp.ok) {
-    let msg = `Ошибка сервера (${resp.status})`;
+  const method = (init?.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 3 : 1;
+  let lastErr: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = method === 'GET' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 18000) : null;
     try {
-      const err = await resp.json();
-      if (err?.detail) msg = String(err.detail);
-    } catch {
-      // ignore
+      const resp = await fetch(url, {
+        ...init,
+        cache: method === 'GET' ? 'no-store' : init?.cache,
+        signal: controller ? controller.signal : init?.signal,
+      });
+      if (timer) window.clearTimeout(timer);
+
+      if (!resp.ok) {
+        if (method === 'GET' && attempt < maxAttempts && [502, 503, 504].includes(resp.status)) {
+          await new Promise((r) => window.setTimeout(r, attempt * 700));
+          continue;
+        }
+        let msg = `Ошибка сервера (${resp.status})`;
+        try {
+          const err = await resp.json();
+          if (err?.detail) msg = String(err.detail);
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      return (await resp.json()) as T;
+    } catch (err) {
+      if (timer) window.clearTimeout(timer);
+      lastErr = err;
+      const isHttpError = err instanceof Error && err.message.startsWith('Ошибка сервера');
+      if (attempt < maxAttempts && !isHttpError) {
+        await new Promise((r) => window.setTimeout(r, attempt * 700));
+        continue;
+      }
+      throw err;
     }
-    throw new Error(msg);
   }
-  return resp.json() as Promise<T>;
+  throw lastErr instanceof Error ? lastErr : new Error('Нет ответа от сервера');
 }
 
 export const api = {
