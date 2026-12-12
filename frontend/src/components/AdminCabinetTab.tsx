@@ -53,6 +53,7 @@ interface Props {
 
 type AdminSection = 'tasks' | 'resolved' | 'chat';
 type AdminFilter = 'all' | 'mine' | 'in_progress' | 'open';
+type AdminSort = 'newest' | 'priority' | 'count';
 
 const STATUS_META: Record<IncidentStatus, { label: string; dot: string }> = {
   new: { label: 'На проверке', dot: 'bg-ink-400' },
@@ -105,6 +106,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
   const [seenChatCount, setSeenChatCount] = useState(0);
 
   const [filter, setFilter] = useState<AdminFilter>('all');
+  const [sortBy, setSortBy] = useState<AdminSort>('newest');
   const [deptFilter, setDeptFilter] = useState('ALL');
   const [search, setSearch] = useState('');
   const [etaDrafts, setEtaDrafts] = useState<Record<string, string>>({});
@@ -217,6 +219,18 @@ export const AdminCabinetTab: React.FC<Props> = ({
         return hay.includes(q);
       })
       .sort((a, b) => {
+        if (sortBy === 'newest') {
+          const la = a.is_live_updated ? 1 : 0;
+          const lb = b.is_live_updated ? 1 : 0;
+          if (la !== lb) return lb - la;
+          const ta = a.updated_at || a.date_last;
+          const tb = b.updated_at || b.date_last;
+          if (ta !== tb) return tb.localeCompare(ta);
+          return b.priority_score - a.priority_score;
+        }
+        if (sortBy === 'count') {
+          return b.appeals_count - a.appeals_count || b.priority_score - a.priority_score;
+        }
         const rank = (s: IncidentStatus) =>
           s === 'in_progress' ? 3 : s === 'resolved' ? 0 : s === 'rejected' ? -1 : 2;
         const ra = rank(a.status);
@@ -224,7 +238,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
         if (ra !== rb) return rb - ra;
         return b.priority_score - a.priority_score || b.appeals_count - a.appeals_count;
       });
-  }, [incidents, section, filter, deptFilter, search, adminId]);
+  }, [incidents, section, filter, sortBy, deptFilter, search, adminId]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -572,6 +586,27 @@ export const AdminCabinetTab: React.FC<Props> = ({
                   ))}
                 </div>
               )}
+
+              <div className="inline-flex rounded-lg border border-paper-200 bg-paper-50 p-0.5 text-xs">
+                {(
+                  [
+                    ['newest', 'Новые'],
+                    ['priority', 'По важности'],
+                    ['count', 'По кол-ву'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSortBy(id)}
+                    className={`rounded-md px-2.5 py-1.5 font-medium transition ${
+                      sortBy === id ? 'bg-ink-950 text-white' : 'text-ink-600 hover:text-ink-950'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
               <select
                 value={deptFilter}

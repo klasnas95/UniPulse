@@ -29,6 +29,7 @@ const STORAGE_KEY = 'unipulse_admin_miniapp_acc_v1';
 
 type Tab = 'tasks' | 'resolved' | 'chat';
 type Filter = 'all' | 'mine' | 'in_progress' | 'open';
+type AdminSort = 'newest' | 'priority' | 'count';
 
 const STATUS_META: Record<IncidentStatus, { label: string; dot: string }> = {
   new: { label: 'На проверке', dot: 'bg-ink-400' },
@@ -71,6 +72,7 @@ export const AdminMiniApp: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  const [sortBy, setSortBy] = useState<AdminSort>('newest');
   const [search, setSearch] = useState('');
   const [etaDrafts, setEtaDrafts] = useState<Record<string, string>>({});
   const [msgDrafts, setMsgDrafts] = useState<Record<string, string>>({});
@@ -202,13 +204,25 @@ export const AdminMiniApp: React.FC = () => {
           .includes(q);
       })
       .sort((a, b) => {
+        if (sortBy === 'newest') {
+          const la = a.is_live_updated ? 1 : 0;
+          const lb = b.is_live_updated ? 1 : 0;
+          if (la !== lb) return lb - la;
+          const ta = a.updated_at || a.date_last;
+          const tb = b.updated_at || b.date_last;
+          if (ta !== tb) return tb.localeCompare(ta);
+          return b.priority_score - a.priority_score;
+        }
+        if (sortBy === 'count') {
+          return b.appeals_count - a.appeals_count || b.priority_score - a.priority_score;
+        }
         const rank = (s: IncidentStatus) =>
           s === 'in_progress' ? 3 : s === 'resolved' ? 0 : s === 'rejected' ? -1 : 2;
         const diff = rank(b.status) - rank(a.status);
         if (diff !== 0) return diff;
         return b.priority_score - a.priority_score;
       });
-  }, [incidents, tab, filter, search, adminId]);
+  }, [incidents, tab, filter, sortBy, search, adminId]);
 
   const updateStatus = async (
     card: IncidentCard,
@@ -500,6 +514,29 @@ export const AdminMiniApp: React.FC = () => {
                   ))}
                 </div>
               )}
+              <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[11px]">
+                <span className="mr-0.5 text-[10px] text-ink-400">Сортировка:</span>
+                {(
+                  [
+                    ['newest', 'Новые'],
+                    ['priority', 'По важности'],
+                    ['count', 'По кол-ву'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSortBy(id)}
+                    className={`rounded-md px-2 py-0.5 font-medium transition ${
+                      sortBy === id
+                        ? 'bg-ink-950 text-white'
+                        : 'border border-paper-200 bg-paper-50 text-ink-700'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="space-y-2.5">
