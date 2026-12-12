@@ -19,14 +19,20 @@ import type {
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || 'GET').toUpperCase();
-  const maxAttempts = method === 'GET' ? 3 : 1;
+  const maxAttempts = method === 'GET' ? 4 : 1;
+  const timeoutsMs = [6500, 10000, 14000, 18000];
   let lastErr: unknown = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = method === 'GET' ? new AbortController() : null;
-    const timer = controller ? window.setTimeout(() => controller.abort(), 18000) : null;
+    const timeoutMs = timeoutsMs[Math.min(attempt - 1, timeoutsMs.length - 1)];
+    const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+    const reqUrl =
+      method === 'GET' && attempt > 1
+        ? `${url}${url.includes('?') ? '&' : '?'}_r=${attempt}_${Date.now()}`
+        : url;
     try {
-      const resp = await fetch(url, {
+      const resp = await fetch(reqUrl, {
         ...init,
         cache: method === 'GET' ? 'no-store' : init?.cache,
         signal: controller ? controller.signal : init?.signal,
@@ -35,7 +41,7 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
 
       if (!resp.ok) {
         if (method === 'GET' && attempt < maxAttempts && [502, 503, 504].includes(resp.status)) {
-          await new Promise((r) => window.setTimeout(r, attempt * 700));
+          await new Promise((r) => window.setTimeout(r, attempt * 500));
           continue;
         }
         let msg = `Ошибка сервера (${resp.status})`;
@@ -53,7 +59,7 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
       lastErr = err;
       const isHttpError = err instanceof Error && err.message.startsWith('Ошибка сервера');
       if (attempt < maxAttempts && !isHttpError) {
-        await new Promise((r) => window.setTimeout(r, attempt * 700));
+        await new Promise((r) => window.setTimeout(r, attempt * 450));
         continue;
       }
       throw err;

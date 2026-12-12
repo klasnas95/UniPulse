@@ -47,6 +47,36 @@ app = FastAPI(
     version="1.0.0",
 )
 
+class TelegramIframeHeaderMiddleware:
+    """Чистый ASGI-middleware без BaseHTTPMiddleware (не конфликтует с GZip и CloudPub на iOS Safari)."""
+
+    def __init__(self, app_inner: Any) -> None:
+        self.app = app_inner
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                raw_headers = [
+                    (k, v)
+                    for k, v in message.get("headers", [])
+                    if k.lower() != b"x-frame-options"
+                ]
+                raw_headers.append(
+                    (
+                        b"content-security-policy",
+                        b"frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://t.me *",
+                    )
+                )
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
@@ -55,17 +85,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.middleware("http")
-async def allow_telegram_miniapp_iframe(request, call_next):
-    response = await call_next(request)
-    response.headers["Content-Security-Policy"] = (
-        "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://t.me *"
-    )
-    if "x-frame-options" in response.headers:
-        del response.headers["x-frame-options"]
-    return response
+app.add_middleware(TelegramIframeHeaderMiddleware)
 
 
 @app.get("/api/health")
@@ -496,4 +516,7 @@ if FRONTEND_DIST_DIR.exists():
         candidate: Path = FRONTEND_DIST_DIR / full_path
         if full_path and candidate.exists() and candidate.is_file():
             return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+        return FileResponse(
+            str(FRONTEND_DIST_DIR / "index.html"),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
