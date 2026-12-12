@@ -259,7 +259,7 @@ export const TelegramMiniApp: React.FC = () => {
 
   const sortedIncidents = useMemo(() => {
     if (!data) return [];
-    const list = [...data.incidents];
+    const list = data.incidents.filter((c) => c.status !== 'resolved');
     if (sortBy === 'newest') {
       list.sort((a, b) => {
         const la = a.is_live_updated ? 1 : 0;

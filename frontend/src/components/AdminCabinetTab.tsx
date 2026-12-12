@@ -51,8 +51,8 @@ interface Props {
   onBackToPulse: () => void;
 }
 
-type AdminSection = 'tasks' | 'chat';
-type AdminFilter = 'all' | 'mine' | 'in_progress' | 'open' | 'resolved';
+type AdminSection = 'tasks' | 'resolved' | 'chat';
+type AdminFilter = 'all' | 'mine' | 'in_progress' | 'open';
 
 const STATUS_META: Record<IncidentStatus, { label: string; dot: string }> = {
   new: { label: 'На проверке', dot: 'bg-ink-400' },
@@ -188,18 +188,27 @@ export const AdminCabinetTab: React.FC<Props> = ({
     return { inProgress, resolved, open, mine };
   }, [incidents, adminId]);
 
+  const activeCount = useMemo(
+    () => incidents.filter((c) => c.status !== 'resolved').length,
+    [incidents],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return incidents
       .filter((c) => {
-        if (filter === 'mine' && c.updated_by !== adminId) return false;
-        if (filter === 'in_progress' && c.status !== 'in_progress') return false;
-        if (filter === 'resolved' && c.status !== 'resolved') return false;
-        if (
-          filter === 'open' &&
-          (c.status === 'in_progress' || c.status === 'resolved' || c.status === 'rejected')
-        ) {
-          return false;
+        if (section === 'resolved') {
+          if (c.status !== 'resolved') return false;
+        } else {
+          if (c.status === 'resolved') return false;
+          if (filter === 'mine' && c.updated_by !== adminId) return false;
+          if (filter === 'in_progress' && c.status !== 'in_progress') return false;
+          if (
+            filter === 'open' &&
+            (c.status === 'in_progress' || c.status === 'rejected')
+          ) {
+            return false;
+          }
         }
         if (deptFilter !== 'ALL' && c.department !== deptFilter) return false;
         if (!q) return true;
@@ -215,7 +224,7 @@ export const AdminCabinetTab: React.FC<Props> = ({
         if (ra !== rb) return rb - ra;
         return b.priority_score - a.priority_score || b.appeals_count - a.appeals_count;
       });
-  }, [incidents, filter, deptFilter, search, adminId]);
+  }, [incidents, section, filter, deptFilter, search, adminId]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -411,9 +420,9 @@ export const AdminCabinetTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Переключатель: Задачи | Чаты */}
-        <div className="flex items-center justify-between gap-2 border-b border-paper-200 bg-paper-50/70 px-4 py-2 sm:px-5">
-          <div className="inline-flex rounded-lg border border-paper-200 bg-white p-0.5 text-xs">
+        {/* Переключатель: Задачи | Решённые | Чаты */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper-200 bg-paper-50/70 px-4 py-2 sm:px-5">
+          <div className="inline-flex flex-wrap rounded-lg border border-paper-200 bg-white p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setSection('tasks')}
@@ -424,7 +433,19 @@ export const AdminCabinetTab: React.FC<Props> = ({
               }`}
             >
               <Wrench className="h-3.5 w-3.5" />
-              Задачи ({incidents.length})
+              Задачи ({activeCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('resolved')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition ${
+                section === 'resolved'
+                  ? 'bg-signal-600 text-white'
+                  : 'text-ink-600 hover:text-ink-950'
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Решённые ({counts.resolved})
             </button>
             <button
               type="button"
@@ -454,24 +475,44 @@ export const AdminCabinetTab: React.FC<Props> = ({
         </div>
 
         <div className="grid grid-cols-3 divide-x divide-paper-200">
-          <div className="p-3.5 sm:p-4">
+          <button
+            type="button"
+            onClick={() => {
+              setSection('tasks');
+              setFilter('open');
+            }}
+            className="p-3.5 text-left transition hover:bg-paper-50 sm:p-4"
+          >
             <div className="font-display text-xl font-bold tabular-nums text-ink-950 sm:text-2xl">
               {counts.open}
             </div>
             <div className="mt-0.5 text-xs text-ink-500">Ожидают</div>
-          </div>
-          <div className="bg-paper-50/70 p-3.5 sm:p-4">
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSection('tasks');
+              setFilter('in_progress');
+            }}
+            className="bg-paper-50/70 p-3.5 text-left transition hover:bg-paper-100/70 sm:p-4"
+          >
             <div className="font-display text-xl font-bold tabular-nums text-signal-warn sm:text-2xl">
               {counts.inProgress}
             </div>
             <div className="mt-0.5 text-xs text-ink-600">Решаются</div>
-          </div>
-          <div className="p-3.5 sm:p-4">
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('resolved')}
+            className={`p-3.5 text-left transition hover:bg-signal-50/60 sm:p-4 ${
+              section === 'resolved' ? 'bg-signal-50/70' : ''
+            }`}
+          >
             <div className="font-display text-xl font-bold tabular-nums text-signal-600 sm:text-2xl">
               {counts.resolved}
             </div>
-            <div className="mt-0.5 text-xs text-ink-500">Решены</div>
-          </div>
+            <div className="mt-0.5 text-xs text-ink-500">Решены →</div>
+          </button>
         </div>
       </div>
 
@@ -503,28 +544,34 @@ export const AdminCabinetTab: React.FC<Props> = ({
             </div>
 
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <div className="inline-flex flex-wrap rounded-lg border border-paper-200 bg-paper-50 p-0.5 text-xs">
-                {(
-                  [
-                    ['all', 'Все'],
-                    ['mine', `Мои (${counts.mine})`],
-                    ['in_progress', `Решаются (${counts.inProgress})`],
-                    ['open', 'Ожидают'],
-                    ['resolved', `Решены (${counts.resolved})`],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setFilter(id)}
-                    className={`rounded-md px-2.5 py-1.5 font-medium transition ${
-                      filter === id ? 'bg-ink-950 text-white' : 'text-ink-600 hover:text-ink-950'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              {section === 'resolved' ? (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-signal-200 bg-signal-50 px-3 py-1.5 text-xs font-medium text-signal-700">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  Архив решённых ({counts.resolved}) · скрыты с главного сайта
+                </div>
+              ) : (
+                <div className="inline-flex flex-wrap rounded-lg border border-paper-200 bg-paper-50 p-0.5 text-xs">
+                  {(
+                    [
+                      ['all', `Все активные (${activeCount})`],
+                      ['mine', `Мои (${counts.mine})`],
+                      ['in_progress', `Решаются (${counts.inProgress})`],
+                      ['open', `Ожидают (${counts.open})`],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setFilter(id)}
+                      className={`rounded-md px-2.5 py-1.5 font-medium transition ${
+                        filter === id ? 'bg-ink-950 text-white' : 'text-ink-600 hover:text-ink-950'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <select
                 value={deptFilter}
@@ -545,7 +592,9 @@ export const AdminCabinetTab: React.FC<Props> = ({
           <div className="space-y-3">
             {filtered.length === 0 ? (
               <div className="rounded-xl border border-paper-200 bg-white p-10 text-center text-sm text-ink-500">
-                По выбранным фильтрам задач нет.
+                {section === 'resolved'
+                  ? 'Решённых задач пока нет. Когда вы отметите проблему как «Решена», она исчезнет с сайта и перенесётся сюда.'
+                  : 'По выбранным фильтрам активных задач нет.'}
               </div>
             ) : (
               filtered.map((card) => {
@@ -693,18 +742,22 @@ export const AdminCabinetTab: React.FC<Props> = ({
                           )}
                           {card.status === 'in_progress'
                             ? 'Обновить ориентир'
-                            : 'Проблема решается'}
+                            : card.status === 'resolved'
+                              ? 'Вернуть в работу'
+                              : 'Проблема решается'}
                         </button>
 
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => applyStatus(card, 'resolved')}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-signal-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-signal-600 disabled:opacity-50"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Проблема решена
-                        </button>
+                        {card.status !== 'resolved' && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => applyStatus(card, 'resolved')}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-signal-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-signal-600 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Проблема решена
+                          </button>
+                        )}
 
                         <button
                           type="button"

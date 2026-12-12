@@ -27,8 +27,8 @@ import { AdminChatPanel } from './AdminChatPanel';
 
 const STORAGE_KEY = 'unipulse_admin_miniapp_acc_v1';
 
-type Tab = 'tasks' | 'chat';
-type Filter = 'all' | 'mine' | 'in_progress' | 'open' | 'resolved';
+type Tab = 'tasks' | 'resolved' | 'chat';
+type Filter = 'all' | 'mine' | 'in_progress' | 'open';
 
 const STATUS_META: Record<IncidentStatus, { label: string; dot: string }> = {
   new: { label: 'На проверке', dot: 'bg-ink-400' },
@@ -174,18 +174,27 @@ export const AdminMiniApp: React.FC = () => {
     return { open, inProgress, resolved, mine };
   }, [incidents, adminId]);
 
+  const activeCount = useMemo(
+    () => incidents.filter((c) => c.status !== 'resolved').length,
+    [incidents],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return incidents
       .filter((c) => {
-        if (filter === 'mine' && c.updated_by !== adminId) return false;
-        if (filter === 'in_progress' && c.status !== 'in_progress') return false;
-        if (filter === 'resolved' && c.status !== 'resolved') return false;
-        if (
-          filter === 'open' &&
-          (c.status === 'in_progress' || c.status === 'resolved' || c.status === 'rejected')
-        ) {
-          return false;
+        if (tab === 'resolved') {
+          if (c.status !== 'resolved') return false;
+        } else {
+          if (c.status === 'resolved') return false;
+          if (filter === 'mine' && c.updated_by !== adminId) return false;
+          if (filter === 'in_progress' && c.status !== 'in_progress') return false;
+          if (
+            filter === 'open' &&
+            (c.status === 'in_progress' || c.status === 'rejected')
+          ) {
+            return false;
+          }
         }
         if (!q) return true;
         return `${c.incident_id} ${c.title} ${c.department} ${c.building || ''} ${c.room || ''}`
@@ -199,7 +208,7 @@ export const AdminMiniApp: React.FC = () => {
         if (diff !== 0) return diff;
         return b.priority_score - a.priority_score;
       });
-  }, [incidents, filter, search, adminId]);
+  }, [incidents, tab, filter, search, adminId]);
 
   const updateStatus = async (
     card: IncidentCard,
@@ -411,24 +420,42 @@ export const AdminMiniApp: React.FC = () => {
         ) : (
           <>
             <div className="grid grid-cols-3 divide-x divide-paper-200 overflow-hidden rounded-xl border border-paper-200 bg-white">
-              <div className="p-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('tasks');
+                  setFilter('open');
+                }}
+                className="p-3 text-left"
+              >
                 <div className="font-display text-lg font-bold tabular-nums text-ink-950">
                   {counts.open}
                 </div>
                 <div className="text-[11px] text-ink-500">Ожидают</div>
-              </div>
-              <div className="bg-paper-50/70 p-3">
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('tasks');
+                  setFilter('in_progress');
+                }}
+                className="bg-paper-50/70 p-3 text-left"
+              >
                 <div className="font-display text-lg font-bold tabular-nums text-signal-warn">
                   {counts.inProgress}
                 </div>
                 <div className="text-[11px] text-ink-600">Решаются</div>
-              </div>
-              <div className="p-3">
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('resolved')}
+                className={`p-3 text-left ${tab === 'resolved' ? 'bg-signal-50/70' : ''}`}
+              >
                 <div className="font-display text-lg font-bold tabular-nums text-signal-600">
                   {counts.resolved}
                 </div>
-                <div className="text-[11px] text-ink-500">Решены</div>
-              </div>
+                <div className="text-[11px] text-ink-500">Решены →</div>
+              </button>
             </div>
 
             <div className="space-y-2 rounded-xl border border-paper-200 bg-white p-2.5">
@@ -443,33 +470,46 @@ export const AdminMiniApp: React.FC = () => {
                 />
               </div>
 
-              <div className="flex flex-wrap gap-1 text-[11px]">
-                {(
-                  [
-                    ['all', 'Все'],
-                    ['mine', `Мои (${counts.mine})`],
-                    ['in_progress', `Решаются (${counts.inProgress})`],
-                    ['open', 'Ожидают'],
-                    ['resolved', `Решены (${counts.resolved})`],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setFilter(id)}
-                    className={`rounded-md px-2 py-1 font-medium transition ${
-                      filter === id
-                        ? 'bg-ink-950 text-white'
-                        : 'border border-paper-200 bg-paper-50 text-ink-700'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              {tab === 'resolved' ? (
+                <div className="flex items-center gap-1.5 rounded-lg border border-signal-200 bg-signal-50 px-2.5 py-1.5 text-[11px] font-medium text-signal-700">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  Архив решённых ({counts.resolved}) · скрыты с сайта
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1 text-[11px]">
+                  {(
+                    [
+                      ['all', `Активные (${activeCount})`],
+                      ['mine', `Мои (${counts.mine})`],
+                      ['in_progress', `Решаются (${counts.inProgress})`],
+                      ['open', `Ожидают (${counts.open})`],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setFilter(id)}
+                      className={`rounded-md px-2 py-1 font-medium transition ${
+                        filter === id
+                          ? 'bg-ink-950 text-white'
+                          : 'border border-paper-200 bg-paper-50 text-ink-700'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="space-y-2.5">
+              {filtered.length === 0 && (
+                <div className="rounded-xl border border-paper-200 bg-white p-8 text-center text-xs text-ink-500">
+                  {tab === 'resolved'
+                    ? 'Решённых задач пока нет. Отмеченные «Решена» появятся здесь и исчезнут с сайта.'
+                    : 'По выбранным фильтрам активных задач нет.'}
+                </div>
+              )}
               {filtered.map((card) => {
                 const st = STATUS_META[card.status] || STATUS_META.new;
                 const isBusy = busyId === card.incident_id;
@@ -683,16 +723,26 @@ export const AdminMiniApp: React.FC = () => {
       </main>
 
       <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-paper-200 bg-white/95 px-2 pb-[max(0.4rem,env(safe-area-inset-bottom))] pt-1 backdrop-blur">
-        <div className="mx-auto grid max-w-2xl grid-cols-2 gap-1">
+        <div className="mx-auto grid max-w-2xl grid-cols-3 gap-1">
           <button
             type="button"
             onClick={() => setTab('tasks')}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+            className={`flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-xs font-semibold transition ${
               tab === 'tasks' ? 'bg-ink-950 text-white' : 'text-ink-500'
             }`}
           >
-            <Wrench className="h-4 w-4" />
-            Задачи ({incidents.length})
+            <Wrench className="h-3.5 w-3.5" />
+            Задачи ({activeCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('resolved')}
+            className={`flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-xs font-semibold transition ${
+              tab === 'resolved' ? 'bg-signal-600 text-white' : 'text-ink-500'
+            }`}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            Решённые ({counts.resolved})
           </button>
           <button
             type="button"
@@ -700,11 +750,11 @@ export const AdminMiniApp: React.FC = () => {
               setTab('chat');
               setSeenChatCount(chatCount);
             }}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+            className={`flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-xs font-semibold transition ${
               tab === 'chat' ? 'bg-ink-950 text-white' : 'text-ink-500'
             }`}
           >
-            <MessageSquare className="h-4 w-4" />
+            <MessageSquare className="h-3.5 w-3.5" />
             Чаты
             {unreadChat > 0 && (
               <span className="rounded-full bg-signal-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">

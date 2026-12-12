@@ -98,13 +98,14 @@ export function App() {
       lastTotalRef.current = res.summary.total_appeals;
 
       setData(res);
+      const activeList = res.incidents.filter((c) => c.status !== 'resolved');
       setSelectedId((prev) => {
-        if (gotNewLive && res.incidents[0]?.is_live_updated) {
-          return res.incidents[0].incident_id;
+        if (gotNewLive && activeList[0]?.is_live_updated) {
+          return activeList[0].incident_id;
         }
-        return prev && res.incidents.some((c) => c.incident_id === prev)
+        return prev && activeList.some((c) => c.incident_id === prev)
           ? prev
-          : res.incidents[0]?.incident_id ?? null;
+          : activeList[0]?.incident_id ?? null;
       });
       if (gotNewLive) {
         const top = res.incidents[0];
@@ -182,6 +183,7 @@ export function App() {
     if (!data) return [];
     const q = search.trim().toLowerCase();
     const list = data.incidents.filter((c) => {
+      if (c.status === 'resolved') return false;
       if (deptFilter !== 'ALL' && c.department !== deptFilter) return false;
       if (sevFilter !== 'ALL' && c.severity !== sevFilter) return false;
       if (buildingFilter !== 'ALL') {
